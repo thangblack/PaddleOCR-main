@@ -153,8 +153,18 @@ def get_ocr_engine(
     use_unwarping: bool,
     use_textline_orientation: bool,
 ) -> PaddleOCR:
+    # Community Cloud has a tight RAM budget; small/mobile models avoid loading
+    # the larger default PP-OCRv6 medium models into the app process.
+    if language == "korean":
+        detection_model = "PP-OCRv5_mobile_det"
+        recognition_model = "korean_PP-OCRv5_mobile_rec"
+    else:
+        detection_model = "PP-OCRv6_small_det"
+        recognition_model = "PP-OCRv6_small_rec"
+
     return PaddleOCR(
-        lang=language,
+        text_detection_model_name=detection_model,
+        text_recognition_model_name=recognition_model,
         use_doc_orientation_classify=use_orientation,
         use_doc_unwarping=use_unwarping,
         use_textline_orientation=use_textline_orientation,
