@@ -18,9 +18,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from paddleocr import PaddleOCR  # noqa: E402
-
-
 st.set_page_config(
     page_title="PaddleOCR · Document Search",
     page_icon="🔎",
@@ -144,15 +141,23 @@ STOPWORDS = set(
     """.split()
 )
 SUPPORTED_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"]
+MAX_BATCH_FILES = 3
+MAX_TOTAL_UPLOAD_BYTES = 30 * 1024 * 1024
 
 
-@st.cache_resource(show_spinner="Đang khởi tạo mô hình OCR lần đầu...")
+@st.cache_resource(
+    show_spinner="Đang khởi tạo mô hình OCR lần đầu...",
+    max_entries=1,
+)
 def get_ocr_engine(
     language: str,
     use_orientation: bool,
     use_unwarping: bool,
     use_textline_orientation: bool,
-) -> PaddleOCR:
+) -> Any:
+    # Import the heavy OCR stack only when someone actually starts an OCR job.
+    from paddleocr import PaddleOCR
+
     # Community Cloud has a tight RAM budget; small/mobile models avoid loading
     # the larger default PP-OCRv6 medium models into the app process.
     if language == "korean":
@@ -169,6 +174,7 @@ def get_ocr_engine(
         use_doc_unwarping=use_unwarping,
         use_textline_orientation=use_textline_orientation,
         enable_mkldnn=False,
+        cpu_threads=1,
     )
 
 
@@ -358,12 +364,20 @@ with left:
     if uploaded_files:
         total_bytes = sum(file.size for file in uploaded_files)
         st.caption(f"{len(uploaded_files)} tệp · {total_bytes / (1024 * 1024):.1f} MB")
+        upload_limit_exceeded = (
+            len(uploaded_files) > MAX_BATCH_FILES
+            or total_bytes > MAX_TOTAL_UPLOAD_BYTES
+        )
+        if len(uploaded_files) > MAX_BATCH_FILES:
+            st.warning(f"Để app ổn định, mỗi lượt chỉ xử lý tối đa {MAX_BATCH_FILES} tệp.")
+        if total_bytes > MAX_TOTAL_UPLOAD_BYTES:
+            st.warning("Tổng dung lượng mỗi lượt không được vượt quá 30 MB. Hãy chia nhỏ tệp.")
         image_files = [
             file
             for file in uploaded_files
             if Path(file.name).suffix.lower() != ".pdf"
         ]
-        if image_files:
+        if image_files and not upload_limit_exceeded:
             with st.expander(f"Xem trước {len(image_files)} ảnh đã chọn", expanded=True):
                 preview_columns = st.columns(min(3, len(image_files)))
                 for index, image_file in enumerate(image_files):
@@ -376,7 +390,12 @@ with left:
         pdf_count = len(uploaded_files) - len(image_files)
         if pdf_count:
             st.caption(f"📄 {pdf_count} tệp PDF sẽ được OCR theo từng trang.")
-        if st.button("✨ Bắt đầu OCR", type="primary", width="stretch"):
+        if st.button(
+            "✨ Bắt đầu OCR",
+            type="primary",
+            width="stretch",
+            disabled=upload_limit_exceeded,
+        ):
             try:
                 ocr_engine = get_ocr_engine(
                     language,

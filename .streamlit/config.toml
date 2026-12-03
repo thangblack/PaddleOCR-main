@@ -1,0 +1,7 @@
+[server]
+# Keep upload memory bounded on the free Cloud tier.
+maxUploadSize = 15
+maxMessageSize = 20
+
+[browser]
+gatherUsageStats = false

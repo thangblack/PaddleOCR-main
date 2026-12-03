@@ -10,6 +10,7 @@
 - Hiển thị văn bản theo tệp/trang cùng độ tin cậy; tìm từ khóa bên trong kết quả.
 - Gợi ý từ khóa, mở kết quả tìm kiếm web trong tab mới.
 - Tải kết quả OCR về TXT hoặc JSON.
+- Để hạn chế quá tải trên Cloud, app dùng model OCR nhỏ/mobile, một luồng CPU, tối đa 3 file mỗi lượt và tổng dung lượng tối đa 30 MB (15 MB/file).
 - Khi chạy trên máy cá nhân, tài liệu được xử lý trên máy đó. Khi triển khai lên cloud, file tải lên được gửi tới máy chủ cloud để OCR. Ứng dụng không tự gửi file lên công cụ tìm kiếm; chỉ truy vấn người dùng chọn được gửi khi nhấn nút tìm.
 
 ## Cài đặt và chạy
@@ -36,6 +37,8 @@ Streamlit sẽ in địa chỉ local, thường là `http://localhost:8501`. M�
 	`applications/ocr_web_app/app.py`
 4. Chọn Python 3.12 để gần với môi trường phát triển hiện tại, rồi Deploy. Lần đầu cài PaddleX và tải model có thể mất thời gian; nếu build hoặc chạy bị giới hạn RAM/CPU của gói cloud, hãy dùng VPS/máy chủ có tài nguyên cao hơn.
 5. Chia sẻ URL dạng `https://<ten-app>.streamlit.app`. Khi sửa mã trong VS Code, commit và push lên cùng branch; Community Cloud sẽ tự cập nhật ứng dụng sau khi xử lý thay đổi.
+
+App đặt giới hạn upload ở `.streamlit/config.toml` tại thư mục gốc. Khi cần xử lý file lớn hơn hoặc nhiều người dùng đồng thời, nên chuyển sang máy chủ có RAM/CPU cao hơn thay vì tăng giới hạn upload trên gói Cloud miễn phí.
 
 > App hiện chưa có đăng nhập và cho phép tải tài liệu lên. Chỉ chia sẻ với nhóm đáng tin cậy trước; không tải giấy tờ nhạy cảm lên cloud. Muốn mở rộng cho công chúng, cần bổ sung xác thực, giới hạn dung lượng/tần suất và thông báo quyền riêng tư. Có thể sửa mã từ giao diện GitHub bằng cách tạo commit, nhưng không nên sửa trực tiếp trên môi trường đang chạy.
 
