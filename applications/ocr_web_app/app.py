@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 import tempfile
@@ -136,10 +137,16 @@ STOPWORDS = set(
     """
     và là của có trong cho với một những các được từ này đó khi thì mà không đã sẽ
     đang vào trên dưới tại theo như để về bởi hoặc nếu cũng rất còn hơn nhất người
+    tôi bạn chúng ta họ nó mình ông bà anh chị em cái những ấy này kia được đang
+    về bởi nên còn lại như vậy rất hơn nhất từng mỗi mọi cùng giữa sau trước khi
+    chương mục phần trang tập quyển sách đọc viết xem nói rằng rằng-là nội dung bày
+    ba một hai bốn năm sáu bảy tám chín mười
     the a an and or but is are was were be been being of to in on for with by from
     this that these those it as at we you they he she them their our your not no
+    chapter section part page book contents introduction conclusion
     """.split()
 )
+GENERIC_BOOK_PHRASES = {"noi dung", "muc luc", "trinh bay", "chuong trinh"}
 SUPPORTED_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]
 MAX_BATCH_FILES = 3
 MAX_TOTAL_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -224,30 +231,55 @@ def normalize_search_text(text: str) -> str:
 def suggest_keywords(
     rows: list[dict[str, Any]], limit: int = 20, min_confidence: float = 0.60
 ) -> list[str]:
-    scores: Counter[str] = Counter()
+    weighted_frequency: Counter[str] = Counter()
+    document_frequency: Counter[str] = Counter()
+    phrase_lengths: dict[str, int] = {}
+    document_candidates: dict[str, set[str]] = {}
+
     for row in rows:
         confidence = row.get("confidence")
         if confidence is not None and confidence < min_confidence:
             continue
         weight = confidence if confidence is not None else 0.75
+        document_id = f"{row.get('file', '')}:{row.get('page', '')}"
+        candidates = document_candidates.setdefault(document_id, set())
         tokens = [
             token.casefold()
             for token in re.findall(r"[\wÀ-ỹ]+", row["text"], flags=re.UNICODE)
         ]
-        for token in tokens:
-            if len(token) >= 3 and token not in STOPWORDS and not token.isdigit():
-                scores[token] += weight
-        for left, right in zip(tokens, tokens[1:]):
-            if (
-                len(left) >= 2
-                and len(right) >= 2
-                and left not in STOPWORDS
-                and right not in STOPWORDS
-                and not left.isdigit()
-                and not right.isdigit()
-            ):
-                scores[f"{left} {right}"] += weight * 1.35
-    return [term for term, _ in scores.most_common(limit)]
+
+        # Form short key phrases only within each OCR line; never join the end
+        # of one line to the beginning of another.
+        for size in (1, 2, 3, 4):
+            for start in range(max(0, len(tokens) - size + 1)):
+                phrase_tokens = tokens[start : start + size]
+                if any(
+                    token in STOPWORDS or token.isdigit() or len(token) < 2
+                    for token in phrase_tokens
+                ):
+                    continue
+                phrase = " ".join(phrase_tokens)
+                if normalize_search_text(phrase) in GENERIC_BOOK_PHRASES:
+                    continue
+                candidates.add(phrase)
+                phrase_lengths[phrase] = size
+                weighted_frequency[phrase] += weight * (1 + 0.25 * (size - 1))
+
+    for candidates in document_candidates.values():
+        document_frequency.update(candidates)
+
+    document_count = max(1, len(document_candidates))
+    ranked: list[tuple[str, float]] = []
+    for phrase, frequency in weighted_frequency.items():
+        page_count = document_frequency[phrase]
+        idf = math.log1p(document_count / page_count)
+        repeat_boost = 1 + math.log1p(page_count) * 0.35
+        phrase_boost = 1 + 0.20 * (phrase_lengths[phrase] - 1)
+        ranked.append((phrase, frequency * idf * repeat_boost * phrase_boost))
+
+    ranked.sort(key=lambda item: (-item[1], item[0]))
+    non_overlapping = compact_keywords([term for term, _ in ranked])
+    return non_overlapping[:limit]
 
 
 def row_matches_query(text: str, query: str, allow_fuzzy: bool = False) -> bool:
@@ -409,17 +441,17 @@ with left:
                 st.session_state["active_keyword_picker_key"] = picker_key
                 st.session_state["active_web_query_key"] = query_key
                 suggested_keywords = suggest_keywords(new_rows, min_confidence=0.60)
-                st.session_state[picker_key] = suggested_keywords[:2]
+                st.session_state[picker_key] = suggested_keywords[:3]
                 st.session_state[query_key] = " ".join(
-                    compact_keywords(suggested_keywords[:2])
+                    compact_keywords(suggested_keywords[:3])
                 )
             except Exception as exc:
                 st.error(f"Không khởi tạo được PaddleOCR: {exc}")
 
 with right:
     st.subheader("2 · Tìm kiếm trên web")
-    st.write("Sau khi OCR, ứng dụng gợi ý cụm từ trong tài liệu. Bạn có thể sửa từ khóa trước khi tìm.")
-    st.markdown('<p class="hint">Chọn từ khóa để mở Google, Bing hoặc DuckDuckGo trong tab mới.</p>', unsafe_allow_html=True)
+    st.write("Sau khi OCR ảnh các trang sách, ứng dụng xếp hạng cụm từ theo độ tin cậy và mức lặp lại giữa các ảnh.")
+    st.markdown('<p class="hint">Ba cụm từ đầu được tự chọn; bạn có thể chỉnh lại trước khi mở Google, Bing hoặc DuckDuckGo.</p>', unsafe_allow_html=True)
 
 rows = st.session_state.get("ocr_rows", [])
 errors = st.session_state.get("ocr_errors", [])
@@ -473,10 +505,10 @@ if rows:
     picker_key = st.session_state["active_keyword_picker_key"]
     query_key = st.session_state["active_web_query_key"]
     if picker_key not in st.session_state:
-        st.session_state[picker_key] = keywords[:2]
+        st.session_state[picker_key] = keywords[:3]
     if query_key not in st.session_state:
         st.session_state[query_key] = " ".join(
-            compact_keywords(keywords[:2])
+            compact_keywords(keywords[:3])
         )
     if within_query.strip():
         visible_rows = [
@@ -514,7 +546,7 @@ if rows:
     keyword_col, button_col = st.columns([2, 1])
     with keyword_col:
         st.multiselect(
-            "Chọn tối đa vài từ khóa liên quan (có thể nhập từ riêng)",
+            "Cụm từ chính để tìm sách (có thể sửa/chọn thêm)",
             options=keywords,
             accept_new_options=True,
             key=picker_key,
