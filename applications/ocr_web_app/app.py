@@ -164,7 +164,22 @@ STOPWORDS = set(
     chapter section part page book contents introduction conclusion
     """.split()
 )
-GENERIC_BOOK_PHRASES = {"noi dung", "muc luc", "trinh bay", "chuong trinh"}
+GENERIC_BOOK_PHRASES = {
+    "noi dung",
+    "muc luc",
+    "trinh bay",
+    "chuong trinh",
+    "tac gia",
+    "nguoi dich",
+    "nha xuat ban",
+    "gioi thieu",
+    "loi noi dau",
+    "loi ket",
+}
+AUTHOR_LABEL_PATTERN = re.compile(
+    r"(?:tác\s+giả|tac\s+gia|author|written\s+by|by)\s*[:：\-–]?\s*(.*)$",
+    flags=re.IGNORECASE,
+)
 SUPPORTED_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]
 MAX_BATCH_FILES = 3
 MAX_TOTAL_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -246,6 +261,45 @@ def normalize_search_text(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", without_marks))
 
 
+def extract_author_names(
+    rows: list[dict[str, Any]], min_confidence: float = 0.60
+) -> list[str]:
+    """Extract author names only when OCR contains an explicit author label."""
+    found: dict[str, tuple[str, float]] = {}
+
+    for index, row in enumerate(rows):
+        confidence = row.get("confidence")
+        if confidence is not None and confidence < min_confidence:
+            continue
+        match = AUTHOR_LABEL_PATTERN.search(str(row["text"]))
+        if not match:
+            continue
+
+        name = match.group(1).strip(" \t:：-–—|.,;()[]{}")
+        if not name and index + 1 < len(rows):
+            next_row = rows[index + 1]
+            same_page = (
+                next_row.get("file") == row.get("file")
+                and next_row.get("page") == row.get("page")
+            )
+            next_confidence = next_row.get("confidence")
+            if same_page and (next_confidence is None or next_confidence >= min_confidence):
+                name = str(next_row["text"]).strip(" \t:：-–—|.,;()[]{}")
+
+        name_tokens = re.findall(r"[\wÀ-ỹ]+", name, flags=re.UNICODE)
+        if not 2 <= len(name_tokens) <= 5:
+            continue
+        if any(token.casefold() in {"nhà", "xuất", "bản", "dịch", "publisher"} for token in name_tokens):
+            continue
+
+        normalized = normalize_search_text(name)
+        if normalized:
+            old_name, old_score = found.get(normalized, (name, 0.0))
+            found[normalized] = (old_name, old_score + (confidence or 0.75))
+
+    return [name for name, _ in sorted(found.values(), key=lambda item: -item[1])]
+
+
 def suggest_keywords(
     rows: list[dict[str, Any]], limit: int = 20, min_confidence: float = 0.60
 ) -> list[str]:
@@ -261,6 +315,8 @@ def suggest_keywords(
         weight = confidence if confidence is not None else 0.75
         document_id = f"{row.get('file', '')}:{row.get('page', '')}"
         candidates = document_candidates.setdefault(document_id, set())
+        if AUTHOR_LABEL_PATTERN.search(str(row["text"])):
+            continue
         tokens = [
             token.casefold()
             for token in re.findall(r"[\wÀ-ỹ]+", row["text"], flags=re.UNICODE)
@@ -296,8 +352,18 @@ def suggest_keywords(
         ranked.append((phrase, frequency * idf * repeat_boost * phrase_boost))
 
     ranked.sort(key=lambda item: (-item[1], item[0]))
-    non_overlapping = compact_keywords([term for term, _ in ranked])
-    return non_overlapping[:limit]
+    author_names = extract_author_names(rows, min_confidence=min_confidence)
+    author_tokens = {
+        token
+        for author in author_names
+        for token in normalize_search_text(author).split()
+    }
+    book_phrases = [
+        term
+        for term, _ in ranked
+        if not set(normalize_search_text(term).split()).intersection(author_tokens)
+    ]
+    return compact_keywords(author_names + book_phrases)[:limit]
 
 
 def row_matches_query(text: str, query: str, allow_fuzzy: bool = False) -> bool:
@@ -468,8 +534,8 @@ with left:
 
 with right:
     st.subheader("2 · Tìm kiếm trên web")
-    st.write("Sau khi OCR ảnh các trang sách, ứng dụng xếp hạng cụm từ theo độ tin cậy và mức lặp lại giữa các ảnh.")
-    st.markdown('<p class="hint">Ba cụm từ đầu được tự chọn; bạn có thể chỉnh lại trước khi mở Google, Bing hoặc DuckDuckGo.</p>', unsafe_allow_html=True)
+    st.write("Sau khi OCR, ứng dụng ưu tiên tên tác giả có nhãn rõ ràng rồi xếp hạng cụm từ theo độ tin cậy và mức lặp lại giữa các ảnh.")
+    st.markdown('<p class="hint">Ba gợi ý đầu được tự chọn; bạn có thể thêm hoặc bỏ từ khóa trước khi mở Google, Bing hoặc DuckDuckGo.</p>', unsafe_allow_html=True)
 
 rows = st.session_state.get("ocr_rows", [])
 errors = st.session_state.get("ocr_errors", [])
@@ -564,7 +630,7 @@ if rows:
     keyword_col, button_col = st.columns([2, 1])
     with keyword_col:
         st.multiselect(
-            "Cụm từ chính để tìm sách (có thể sửa/chọn thêm)",
+            "Từ khóa quan trọng (tự chọn 3 gợi ý đầu, có thể sửa/chọn thêm)",
             options=keywords,
             accept_new_options=True,
             key=picker_key,

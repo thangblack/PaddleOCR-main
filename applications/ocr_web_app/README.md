@@ -8,7 +8,7 @@
 - Chọn ngôn ngữ OCR: Tiếng Việt, English, 中文, 日本語, 한국어.
 - Tùy chọn phân loại hướng tài liệu, hiệu chỉnh méo và nhận diện hướng dòng chữ.
 - Hiển thị văn bản theo tệp/trang cùng độ tin cậy; tìm từ khóa bên trong kết quả.
-- Gợi ý cụm từ tìm sách (1–4 từ) từ các ảnh vừa OCR; xếp hạng theo độ tin cậy, độ dài cụm từ và mức xuất hiện ở nhiều ảnh. Tự chọn tối đa ba cụm đầu và cho phép chỉnh sửa trước khi tìm web.
+- Gợi ý từ khóa tìm sách từ các ảnh vừa OCR; nếu thấy nhãn rõ như “Tác giả”, “Author” hoặc “By”, ưu tiên tên theo sau nhãn (kể cả nhãn và tên nằm ở hai dòng liên tiếp). Các cụm khác được xếp hạng theo độ tin cậy, độ dài và mức lặp lại giữa ảnh. Tự chọn ba cụm đầu; người dùng có thể thêm/bỏ cụm trước khi tìm web.
 - Tải kết quả OCR về TXT hoặc JSON.
 - Để hạn chế quá tải trên Cloud, app dùng model OCR nhỏ/mobile, một luồng CPU, tối đa 3 file mỗi lượt và tổng dung lượng tối đa 30 MB (15 MB/file).
 - Khi chạy trên máy cá nhân, ảnh được xử lý trên máy đó. Khi triển khai lên cloud, ảnh tải lên được gửi tới máy chủ cloud để OCR. Ứng dụng không tự gửi ảnh lên công cụ tìm kiếm; chỉ truy vấn người dùng chọn được gửi khi nhấn nút tìm.
@@ -45,5 +45,5 @@ App đặt giới hạn upload ở `.streamlit/config.toml` tại thư mục g�
 ## Ghi chú
 
 - Ứng dụng hiện chỉ nhận ảnh; PDF không được hỗ trợ để giảm tải xử lý trên Cloud.
-- Cụm từ tìm sách được trích bằng heuristic từ OCR: lọc từ phổ biến, tạo cụm 1–4 từ trong từng dòng, cân nhắc độ tin cậy và sự lặp lại giữa các ảnh. Đây không phải nhận diện thực thể/ngữ nghĩa; nên kiểm tra và sửa gợi ý, nhất là khi OCR sai hoặc chỉ tải một ảnh.
+- Từ khóa sách được trích bằng heuristic từ OCR: tác giả chỉ được nhận diện khi có nhãn rõ như “Tác giả/Author/By”; các cụm 1–4 từ còn lại được xếp theo độ tin cậy và lặp lại giữa ảnh. Đây không phải nhận diện thực thể/ngữ nghĩa; nếu bìa chỉ ghi tên tác giả mà không có nhãn, có thể cần sửa tay. Luôn kiểm tra gợi ý khi OCR sai hoặc chỉ tải một ảnh.
 - Kết quả OCR và từ khóa web không được lưu tự động sau khi đóng phiên; hãy tải TXT/JSON nếu cần lưu.
