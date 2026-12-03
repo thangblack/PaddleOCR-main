@@ -40,11 +40,29 @@ st.markdown(
             }
       [data-testid="stSidebar"] { background: #101a2d; }
       [data-testid="stSidebar"] * { color: #eef4ff; }
-            [data-testid="stSidebar"] [data-baseweb="select"] > div {
-                background: #1b2940; color: #eef4ff; border-color: #43536c;
+            /* The language selector is an input in current Streamlit versions. */
+            [data-testid="stSidebar"] input[role="combobox"] {
+                background: #ffffff !important;
+                color: #1f2937 !important;
+                -webkit-text-fill-color: #1f2937 !important;
+                border-color: #cbd5e1 !important;
             }
-            [data-testid="stSidebar"] [role="listbox"],
-            [data-testid="stSidebar"] [role="option"] { color: #1f2937; }
+            /* Streamlit renders select menus in a portal outside the sidebar. */
+            [role="listbox"] {
+                background: #ffffff !important;
+                color: #1f2937 !important;
+                border: 1px solid #cbd5e1 !important;
+            }
+            [role="listbox"] *,
+            [role="option"] {
+                color: #1f2937 !important;
+                -webkit-text-fill-color: #1f2937 !important;
+            }
+            [role="option"] { background: #ffffff !important; }
+            [role="option"][aria-selected="true"],
+            [role="option"][data-focused="true"] {
+                background: #dbeafe !important;
+            }
             [data-testid="stMain"] [data-testid="stFileUploader"] {
                 background: #ffffff; border: 1px solid #dbe3ee; border-radius: 14px;
             }
