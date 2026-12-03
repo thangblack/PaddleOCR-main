@@ -1,17 +1,17 @@
 # PaddleOCR Document Search
 
-Ứng dụng web chạy cục bộ trên Windows, sử dụng PaddleOCR Python trong repository này để OCR ảnh/PDF, tìm trong văn bản và mở tìm kiếm Google, Bing hoặc DuckDuckGo bằng từ khóa.
+Ứng dụng web chạy cục bộ trên Windows, sử dụng PaddleOCR Python trong repository này để OCR ảnh, tìm trong văn bản và mở tìm kiếm Google, Bing hoặc DuckDuckGo bằng từ khóa.
 
 ## Tính năng
 
-- Nhận nhiều ảnh/PDF trong một lần: PNG, JPG/JPEG, WEBP, BMP, TIFF, PDF.
+- Nhận tối đa 3 ảnh trong một lần: PNG, JPG/JPEG, WEBP, BMP, TIFF.
 - Chọn ngôn ngữ OCR: Tiếng Việt, English, 中文, 日本語, 한국어.
 - Tùy chọn phân loại hướng tài liệu, hiệu chỉnh méo và nhận diện hướng dòng chữ.
 - Hiển thị văn bản theo tệp/trang cùng độ tin cậy; tìm từ khóa bên trong kết quả.
 - Gợi ý từ khóa, mở kết quả tìm kiếm web trong tab mới.
 - Tải kết quả OCR về TXT hoặc JSON.
 - Để hạn chế quá tải trên Cloud, app dùng model OCR nhỏ/mobile, một luồng CPU, tối đa 3 file mỗi lượt và tổng dung lượng tối đa 30 MB (15 MB/file).
-- Khi chạy trên máy cá nhân, tài liệu được xử lý trên máy đó. Khi triển khai lên cloud, file tải lên được gửi tới máy chủ cloud để OCR. Ứng dụng không tự gửi file lên công cụ tìm kiếm; chỉ truy vấn người dùng chọn được gửi khi nhấn nút tìm.
+- Khi chạy trên máy cá nhân, ảnh được xử lý trên máy đó. Khi triển khai lên cloud, ảnh tải lên được gửi tới máy chủ cloud để OCR. Ứng dụng không tự gửi ảnh lên công cụ tìm kiếm; chỉ truy vấn người dùng chọn được gửi khi nhấn nút tìm.
 
 ## Cài đặt và chạy
 
@@ -44,6 +44,6 @@ App đặt giới hạn upload ở `.streamlit/config.toml` tại thư mục g�
 
 ## Ghi chú
 
-- PDF được gửi trực tiếp tới pipeline PaddleOCR để xử lý từng trang; hãy chọn file PDF cụ thể, không chọn thư mục.
+- Ứng dụng hiện chỉ nhận ảnh; PDF không được hỗ trợ để giảm tải xử lý trên Cloud.
 - Từ khóa gợi ý dùng bộ lọc từ dừng và tần suất unigram/bigram. Đây là gợi ý heuristic, nên kiểm tra/chỉnh lại trước khi tìm web, nhất là với tiếng Việt.
 - Kết quả OCR và từ khóa web không được lưu tự động sau khi đóng phiên; hãy tải TXT/JSON nếu cần lưu.

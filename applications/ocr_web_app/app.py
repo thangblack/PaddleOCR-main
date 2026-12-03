@@ -140,7 +140,7 @@ STOPWORDS = set(
     this that these those it as at we you they he she them their our your not no
     """.split()
 )
-SUPPORTED_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"]
+SUPPORTED_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]
 MAX_BATCH_FILES = 3
 MAX_TOTAL_UPLOAD_BYTES = 30 * 1024 * 1024
 
@@ -346,7 +346,7 @@ st.markdown(
     """
     <div class="hero">
       <h1>🔎 PaddleOCR Document Search</h1>
-      <p>Đọc chữ từ ảnh hoặc PDF, tìm ngay trong tài liệu và mở tìm kiếm web bằng từ khóa.</p>
+    <p>Đọc chữ từ ảnh, tìm ngay trong nội dung và mở tìm kiếm web bằng từ khóa.</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -356,10 +356,10 @@ left, right = st.columns([1.25, 1], gap="large")
 with left:
     st.subheader("1 · Tải tài liệu")
     uploaded_files = st.file_uploader(
-        "Chọn một hoặc nhiều ảnh / PDF",
+        "Chọn một hoặc nhiều ảnh",
         type=SUPPORTED_TYPES,
         accept_multiple_files=True,
-        help="Hỗ trợ PNG, JPG, WEBP, BMP, TIFF và PDF.",
+        help="Hỗ trợ PNG, JPG, WEBP, BMP và TIFF.",
     )
     if uploaded_files:
         total_bytes = sum(file.size for file in uploaded_files)
@@ -372,11 +372,7 @@ with left:
             st.warning(f"Để app ổn định, mỗi lượt chỉ xử lý tối đa {MAX_BATCH_FILES} tệp.")
         if total_bytes > MAX_TOTAL_UPLOAD_BYTES:
             st.warning("Tổng dung lượng mỗi lượt không được vượt quá 30 MB. Hãy chia nhỏ tệp.")
-        image_files = [
-            file
-            for file in uploaded_files
-            if Path(file.name).suffix.lower() != ".pdf"
-        ]
+        image_files = uploaded_files
         if image_files and not upload_limit_exceeded:
             with st.expander(f"Xem trước {len(image_files)} ảnh đã chọn", expanded=True):
                 preview_columns = st.columns(min(3, len(image_files)))
@@ -387,9 +383,6 @@ with left:
                             caption=image_file.name,
                             width="stretch",
                         )
-        pdf_count = len(uploaded_files) - len(image_files)
-        if pdf_count:
-            st.caption(f"📄 {pdf_count} tệp PDF sẽ được OCR theo từng trang.")
         if st.button(
             "✨ Bắt đầu OCR",
             type="primary",
@@ -575,4 +568,4 @@ if rows:
             width="stretch",
         )
 elif not uploaded_files:
-    st.info("Tải ảnh hoặc PDF lên để bắt đầu. Hỗ trợ xử lý nhiều tài liệu trong một lần.")
+    st.info("Tải ảnh lên để bắt đầu. Hỗ trợ xử lý nhiều ảnh trong một lần.")
