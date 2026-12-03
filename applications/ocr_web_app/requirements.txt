@@ -1,0 +1,6 @@
+streamlit>=1.50,<2
+paddlex[ocr-core]>=3.7.0,<3.8.0
+PyYAML>=6
+requests
+aiohttp>=3.8.0
+typing-extensions>=4.12

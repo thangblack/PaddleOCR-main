@@ -1,0 +1,549 @@
+from __future__ import annotations
+
+import json
+import re
+import sys
+import tempfile
+import unicodedata
+from collections import Counter
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote_plus
+
+import streamlit as st
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from paddleocr import PaddleOCR  # noqa: E402
+
+
+st.set_page_config(
+    page_title="PaddleOCR · Document Search",
+    page_icon="🔎",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+            .stApp {
+                background: #f5f7fb;
+                color: #1f2937;
+                --text-color: #1f2937;
+                --background-color: #f5f7fb;
+                --secondary-background-color: #ffffff;
+                --border-color: #dbe3ee;
+                --primary-color: #2563eb;
+            }
+      [data-testid="stSidebar"] { background: #101a2d; }
+      [data-testid="stSidebar"] * { color: #eef4ff; }
+            [data-testid="stSidebar"] [data-baseweb="select"] > div {
+                background: #1b2940; color: #eef4ff; border-color: #43536c;
+            }
+            [data-testid="stSidebar"] [role="listbox"],
+            [data-testid="stSidebar"] [role="option"] { color: #1f2937; }
+            [data-testid="stMain"] [data-testid="stFileUploader"] {
+                background: #ffffff; border: 1px solid #dbe3ee; border-radius: 14px;
+            }
+            [data-testid="stMain"] [data-testid="stFileUploader"] * {
+                color: #334155 !important;
+            }
+            [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] {
+                background: #ffffff !important; border: 1px dashed #94a3b8 !important;
+            }
+            [data-testid="stMain"] [data-testid="stFileUploader"] button {
+                background: #eef4ff !important; color: #1d4ed8 !important;
+                border: 1px solid #cbd5e1 !important;
+            }
+            [data-testid="stMain"] [data-testid="stBaseButton-secondary"] {
+                background: #ffffff; color: #1f2937; border-color: #cbd5e1;
+            }
+            [data-testid="stMain"] [data-testid="stWidgetLabel"],
+            [data-testid="stMain"] [data-testid="stWidgetLabel"] *,
+            [data-testid="stMain"] [data-testid="stCaptionContainer"],
+            [data-testid="stMain"] [data-testid="stCaptionContainer"] * {
+                color: #334155 !important; opacity: 1 !important;
+            }
+            [data-testid="stMain"] textarea,
+            [data-testid="stMain"] input:not([type="checkbox"]):not([type="file"]),
+            [data-testid="stMain"] [data-baseweb="select"] > div {
+                background: #ffffff !important; color: #1f2937 !important;
+                border-color: #cbd5e1 !important; -webkit-text-fill-color: #1f2937;
+            }
+            [data-testid="stMain"] textarea::placeholder,
+            [data-testid="stMain"] input::placeholder {
+                color: #64748b !important; opacity: 1 !important;
+            }
+            [data-testid="stMain"] [data-baseweb="tag"] {
+                background: #dbeafe !important; color: #1e3a8a !important;
+            }
+            [data-testid="stMain"] [data-baseweb="tag"] * {
+                color: #1e3a8a !important; -webkit-text-fill-color: #1e3a8a;
+            }
+            [data-testid="stMain"] [data-tag] {
+                background: #dbeafe !important; color: #1e3a8a !important;
+            }
+            [data-testid="stMain"] [data-tag] * {
+                color: #1e3a8a !important; -webkit-text-fill-color: #1e3a8a;
+            }
+            [data-testid="stMain"] [data-testid="stExpander"] details,
+            [data-testid="stMain"] [data-testid="stExpander"] summary,
+            [data-testid="stMain"] [data-testid="stExpanderDetails"] {
+                background: #ffffff !important; color: #1f2937 !important;
+                border-color: #dbe3ee !important;
+            }
+            [data-testid="stMain"] [data-testid="stExpander"] summary * {
+                color: #1f2937 !important; -webkit-text-fill-color: #1f2937;
+            }
+      .hero { padding: 1.5rem 1.8rem; border-radius: 22px; color: white;
+        background: linear-gradient(120deg, #10243f, #2457a6 65%, #3b82f6);
+        margin-bottom: 1rem; box-shadow: 0 16px 40px #17335e26; }
+      .hero h1 { margin: 0 0 .4rem; font-size: 2rem; }
+      .hero p { margin: 0; color: #dce9ff; }
+      div[data-testid="stMetric"] { background: white; padding: 1rem;
+        border: 1px solid #e6ebf2; border-radius: 16px; }
+            [data-testid="stMain"] [data-testid="stMetric"] {
+                background: #ffffff !important;
+                color: #111827 !important;
+                border: 1px solid #dbe3ee !important;
+            }
+            [data-testid="stMain"] [data-testid="stMetricLabel"],
+            [data-testid="stMain"] [data-testid="stMetricLabel"] *,
+            [data-testid="stMain"] [data-testid="stMetricValue"],
+            [data-testid="stMain"] [data-testid="stMetricValue"] * {
+                color: #111827 !important;
+                -webkit-text-fill-color: #111827 !important;
+                opacity: 1 !important;
+            }
+            [data-testid="stMain"] [data-testid="stMetricLabel"] {
+                font-size: 1rem !important;
+                font-weight: 700 !important;
+            }
+            [data-testid="stMain"] [data-testid="stMetricValue"] {
+                font-size: 1.8rem !important;
+                font-weight: 750 !important;
+            }
+      .hint { color: #64748b; font-size: .9rem; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+STOPWORDS = set(
+    """
+    và là của có trong cho với một những các được từ này đó khi thì mà không đã sẽ
+    đang vào trên dưới tại theo như để về bởi hoặc nếu cũng rất còn hơn nhất người
+    the a an and or but is are was were be been being of to in on for with by from
+    this that these those it as at we you they he she them their our your not no
+    """.split()
+)
+SUPPORTED_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "pdf"]
+
+
+@st.cache_resource(show_spinner="Đang khởi tạo mô hình OCR lần đầu...")
+def get_ocr_engine(
+    language: str,
+    use_orientation: bool,
+    use_unwarping: bool,
+    use_textline_orientation: bool,
+) -> PaddleOCR:
+    return PaddleOCR(
+        lang=language,
+        use_doc_orientation_classify=use_orientation,
+        use_doc_unwarping=use_unwarping,
+        use_textline_orientation=use_textline_orientation,
+        enable_mkldnn=False,
+    )
+
+
+def result_value(result: Any, key: str, default: Any = None) -> Any:
+    try:
+        return result.get(key, default)
+    except (AttributeError, TypeError):
+        return default
+
+
+def collect_result_rows(filename: str, results: Any) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for result in results:
+        texts = result_value(result, "rec_texts", []) or []
+        scores = result_value(result, "rec_scores", []) or []
+        page_index = result_value(result, "page_index")
+        page_label = str(int(page_index) + 1) if isinstance(page_index, (int, float)) else ""
+
+        for index, text in enumerate(texts):
+            text = str(text).strip()
+            if not text:
+                continue
+            score: float | None = None
+            if index < len(scores):
+                try:
+                    score = float(scores[index])
+                except (TypeError, ValueError):
+                    pass
+            rows.append(
+                {
+                    "file": filename,
+                    "page": page_label,
+                    "text": text,
+                    "confidence": score,
+                }
+            )
+    return rows
+
+
+def normalize_search_text(text: str) -> str:
+    text = text.casefold().replace("đ", "d")
+    decomposed = unicodedata.normalize("NFKD", text)
+    without_marks = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return " ".join(re.findall(r"[a-z0-9]+", without_marks))
+
+
+def suggest_keywords(
+    rows: list[dict[str, Any]], limit: int = 20, min_confidence: float = 0.60
+) -> list[str]:
+    scores: Counter[str] = Counter()
+    for row in rows:
+        confidence = row.get("confidence")
+        if confidence is not None and confidence < min_confidence:
+            continue
+        weight = confidence if confidence is not None else 0.75
+        tokens = [
+            token.casefold()
+            for token in re.findall(r"[\wÀ-ỹ]+", row["text"], flags=re.UNICODE)
+        ]
+        for token in tokens:
+            if len(token) >= 3 and token not in STOPWORDS and not token.isdigit():
+                scores[token] += weight
+        for left, right in zip(tokens, tokens[1:]):
+            if (
+                len(left) >= 2
+                and len(right) >= 2
+                and left not in STOPWORDS
+                and right not in STOPWORDS
+                and not left.isdigit()
+                and not right.isdigit()
+            ):
+                scores[f"{left} {right}"] += weight * 1.35
+    return [term for term, _ in scores.most_common(limit)]
+
+
+def row_matches_query(text: str, query: str, allow_fuzzy: bool = False) -> bool:
+    normalized_text = normalize_search_text(text)
+    normalized_query = normalize_search_text(query)
+    if not normalized_query:
+        return True
+    if normalized_query in normalized_text:
+        return True
+    if not allow_fuzzy:
+        return False
+
+    text_tokens = normalized_text.split()
+    query_tokens = normalized_query.split()
+    if len(query_tokens) == 1:
+        candidates = text_tokens
+    else:
+        candidates = [
+            " ".join(text_tokens[start : start + size])
+            for size in {max(1, len(query_tokens) - 1), len(query_tokens), len(query_tokens) + 1}
+            for start in range(max(0, len(text_tokens) - size + 1))
+        ]
+    return any(
+        SequenceMatcher(None, normalized_query, candidate).ratio() >= 0.82
+        for candidate in candidates
+    )
+
+
+def update_web_query() -> None:
+    picker_key = st.session_state.get("active_keyword_picker_key", "keyword_picker_0")
+    query_key = st.session_state.get("active_web_query_key", "web_search_query_0")
+    st.session_state["web_search_query"] = " ".join(
+        compact_keywords(st.session_state.get(picker_key, []))
+    )
+    st.session_state[query_key] = st.session_state["web_search_query"]
+
+
+def compact_keywords(keywords: list[str]) -> list[str]:
+    compacted: list[str] = []
+    used_tokens: set[str] = set()
+    for keyword in keywords:
+        tokens = set(normalize_search_text(keyword).split())
+        if tokens and not tokens.intersection(used_tokens):
+            compacted.append(keyword)
+            used_tokens.update(tokens)
+    return compacted
+
+
+def search_url(engine: str, query: str) -> str:
+    encoded = quote_plus(query)
+    bases = {
+        "Google": f"https://www.google.com/search?q={encoded}",
+        "Bing": f"https://www.bing.com/search?q={encoded}",
+        "DuckDuckGo": f"https://duckduckgo.com/?q={encoded}",
+    }
+    return bases[engine]
+
+
+def run_uploaded_files(files: list[Any], engine: PaddleOCR) -> tuple[list[dict[str, Any]], list[str]]:
+    rows: list[dict[str, Any]] = []
+    errors: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="paddleocr_app_") as temp_dir:
+        for index, uploaded in enumerate(files):
+            suffix = Path(uploaded.name).suffix.lower()
+            input_path = Path(temp_dir) / f"document_{index}{suffix}"
+            input_path.write_bytes(uploaded.getvalue())
+            try:
+                results = engine.predict(str(input_path))
+                rows.extend(collect_result_rows(uploaded.name, results))
+            except Exception as exc:  # Keep a bad file from blocking the rest of the batch.
+                errors.append(f"{uploaded.name}: {exc}")
+    return rows, errors
+
+
+with st.sidebar:
+    st.markdown("## ⚙️ Cấu hình OCR")
+    language = st.selectbox(
+        "Ngôn ngữ nhận dạng",
+        options=["vi", "en", "ch", "japan", "korean"],
+        format_func=lambda value: {
+            "vi": "Tiếng Việt",
+            "en": "English",
+            "ch": "中文",
+            "japan": "日本語",
+            "korean": "한국어",
+        }[value],
+    )
+    use_orientation = st.toggle("Tự xoay / phân loại hướng tài liệu", value=False)
+    use_unwarping = st.toggle("Hiệu chỉnh cong / méo tài liệu", value=False)
+    use_textline_orientation = st.toggle("Nhận diện hướng dòng chữ", value=False)
+    st.caption("Các bước tiền xử lý có thể tăng thời gian chạy và tải mô hình bổ sung.")
+    st.markdown("---")
+    st.markdown("**Chạy cục bộ** · Tệp được xử lý trên máy này.")
+
+st.markdown(
+    """
+    <div class="hero">
+      <h1>🔎 PaddleOCR Document Search</h1>
+      <p>Đọc chữ từ ảnh hoặc PDF, tìm ngay trong tài liệu và mở tìm kiếm web bằng từ khóa.</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+left, right = st.columns([1.25, 1], gap="large")
+with left:
+    st.subheader("1 · Tải tài liệu")
+    uploaded_files = st.file_uploader(
+        "Chọn một hoặc nhiều ảnh / PDF",
+        type=SUPPORTED_TYPES,
+        accept_multiple_files=True,
+        help="Hỗ trợ PNG, JPG, WEBP, BMP, TIFF và PDF.",
+    )
+    if uploaded_files:
+        total_bytes = sum(file.size for file in uploaded_files)
+        st.caption(f"{len(uploaded_files)} tệp · {total_bytes / (1024 * 1024):.1f} MB")
+        image_files = [
+            file
+            for file in uploaded_files
+            if Path(file.name).suffix.lower() != ".pdf"
+        ]
+        if image_files:
+            with st.expander(f"Xem trước {len(image_files)} ảnh đã chọn", expanded=True):
+                preview_columns = st.columns(min(3, len(image_files)))
+                for index, image_file in enumerate(image_files):
+                    with preview_columns[index % len(preview_columns)]:
+                        st.image(
+                            image_file.getvalue(),
+                            caption=image_file.name,
+                            width="stretch",
+                        )
+        pdf_count = len(uploaded_files) - len(image_files)
+        if pdf_count:
+            st.caption(f"📄 {pdf_count} tệp PDF sẽ được OCR theo từng trang.")
+        if st.button("✨ Bắt đầu OCR", type="primary", width="stretch"):
+            try:
+                ocr_engine = get_ocr_engine(
+                    language,
+                    use_orientation,
+                    use_unwarping,
+                    use_textline_orientation,
+                )
+                with st.spinner("Đang nhận dạng tài liệu... lần chạy đầu có thể cần tải mô hình."):
+                    new_rows, new_errors = run_uploaded_files(uploaded_files, ocr_engine)
+                st.session_state["ocr_rows"] = new_rows
+                st.session_state["ocr_errors"] = new_errors
+                st.session_state["ocr_files"] = [file.name for file in uploaded_files]
+                st.session_state["ocr_language"] = language
+                revision = int(st.session_state.get("ocr_revision", 0)) + 1
+                st.session_state["ocr_revision"] = revision
+                picker_key = f"keyword_picker_{revision}"
+                query_key = f"web_search_query_{revision}"
+                st.session_state["active_keyword_picker_key"] = picker_key
+                st.session_state["active_web_query_key"] = query_key
+                suggested_keywords = suggest_keywords(new_rows, min_confidence=0.60)
+                st.session_state[picker_key] = suggested_keywords[:2]
+                st.session_state[query_key] = " ".join(
+                    compact_keywords(suggested_keywords[:2])
+                )
+            except Exception as exc:
+                st.error(f"Không khởi tạo được PaddleOCR: {exc}")
+
+with right:
+    st.subheader("2 · Tìm kiếm trên web")
+    st.write("Sau khi OCR, ứng dụng gợi ý cụm từ trong tài liệu. Bạn có thể sửa từ khóa trước khi tìm.")
+    st.markdown('<p class="hint">Chọn từ khóa để mở Google, Bing hoặc DuckDuckGo trong tab mới.</p>', unsafe_allow_html=True)
+
+rows = st.session_state.get("ocr_rows", [])
+errors = st.session_state.get("ocr_errors", [])
+if errors:
+    for error in errors:
+        st.warning(f"Không xử lý được {error}")
+
+if rows:
+    all_text = "\n".join(row["text"] for row in rows)
+    st.markdown("---")
+    st.subheader("3 · Kết quả OCR")
+    metric_cols = st.columns(3)
+    metric_cols[0].metric("Tệp đã xử lý", len(st.session_state.get("ocr_files", [])))
+    metric_cols[1].metric("Dòng văn bản", len(rows))
+    scored = [row["confidence"] for row in rows if row["confidence"] is not None]
+    metric_cols[2].metric("Độ tin cậy trung bình", f"{sum(scored) / len(scored):.1%}" if scored else "—")
+
+    search_col, engine_col = st.columns([2, 1])
+    with search_col:
+        within_query = st.text_input("Tìm trong nội dung OCR", placeholder="Nhập từ hoặc cụm từ...")
+    with engine_col:
+        search_engine = st.selectbox("Công cụ tìm web", ["Google", "Bing", "DuckDuckGo"])
+
+    accuracy_col, fuzzy_col = st.columns([1, 1])
+    with accuracy_col:
+        min_confidence = st.slider(
+            "Ngưỡng tin cậy OCR",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.60,
+            step=0.05,
+            help="Loại dòng nhận dạng thiếu chắc chắn khỏi kết quả và gợi ý từ khóa.",
+        )
+    with fuzzy_col:
+        allow_fuzzy = st.checkbox(
+            "Cho phép sai khác nhỏ do OCR",
+            value=False,
+            help="Bật để tìm cả trường hợp OCR nhầm một vài ký tự. Có thể làm xuất hiện thêm kết quả gần đúng.",
+        )
+
+    reliable_rows = [
+        row
+        for row in rows
+        if row["confidence"] is None or row["confidence"] >= min_confidence
+    ]
+    keywords = suggest_keywords(reliable_rows, min_confidence=min_confidence)
+    if "active_keyword_picker_key" not in st.session_state:
+        st.session_state["active_keyword_picker_key"] = "keyword_picker_0"
+    if "active_web_query_key" not in st.session_state:
+        st.session_state["active_web_query_key"] = "web_search_query_0"
+    picker_key = st.session_state["active_keyword_picker_key"]
+    query_key = st.session_state["active_web_query_key"]
+    if picker_key not in st.session_state:
+        st.session_state[picker_key] = keywords[:2]
+    if query_key not in st.session_state:
+        st.session_state[query_key] = " ".join(
+            compact_keywords(keywords[:2])
+        )
+    if within_query.strip():
+        visible_rows = [
+            row
+            for row in reliable_rows
+            if row_matches_query(row["text"], within_query, allow_fuzzy)
+        ]
+        st.caption(
+            f"Tìm thấy {len(visible_rows)} dòng khớp trong {len(reliable_rows)} dòng đủ tin cậy."
+        )
+    else:
+        visible_rows = reliable_rows
+        st.caption(
+            f"Hiển thị {len(visible_rows)} dòng đạt ngưỡng tin cậy "
+            f"{min_confidence:.0%} trở lên."
+        )
+
+    st.dataframe(
+        [
+            {
+                "Tệp": row["file"],
+                "Trang": row["page"],
+                "Nội dung": row["text"],
+                "Độ tin cậy": f"{row['confidence']:.1%}" if row["confidence"] is not None else "—",
+            }
+            for row in visible_rows
+        ],
+        width="stretch",
+        hide_index=True,
+    )
+
+    with st.expander("Văn bản OCR đầy đủ"):
+        st.text_area("Nội dung nhận dạng", value=all_text, height=220, label_visibility="collapsed")
+
+    keyword_col, button_col = st.columns([2, 1])
+    with keyword_col:
+        st.multiselect(
+            "Chọn tối đa vài từ khóa liên quan (có thể nhập từ riêng)",
+            options=keywords,
+            accept_new_options=True,
+            key=picker_key,
+            on_change=update_web_query,
+        )
+        web_query = st.text_input(
+            "Cụm từ gửi tới công cụ tìm kiếm",
+            key=query_key,
+            placeholder="Ví dụ: tên sản phẩm hoặc cụm từ chính xác",
+        )
+    with button_col:
+        st.write("")
+        st.write("")
+        exact_phrase = st.checkbox(
+            "Tìm đúng cụm từ",
+            value=False,
+            help="Thêm dấu ngoặc kép để ưu tiên kết quả chứa nguyên cụm từ này.",
+        )
+        if web_query.strip():
+            web_query = web_query.strip()
+            if exact_phrase:
+                web_query = f'"{web_query}"'
+            st.link_button(
+                "Tìm trên web ↗",
+                search_url(search_engine, web_query),
+                width="stretch",
+            )
+        else:
+            st.button("Tìm trên web ↗", disabled=True, width="stretch")
+
+    json_payload = {
+        "language": st.session_state.get("ocr_language", language),
+        "files": st.session_state.get("ocr_files", []),
+        "results": rows,
+    }
+    download_col1, download_col2 = st.columns(2)
+    with download_col1:
+        st.download_button(
+            "Tải TXT",
+            data=all_text,
+            file_name="paddleocr_results.txt",
+            mime="text/plain; charset=utf-8",
+            width="stretch",
+        )
+    with download_col2:
+        st.download_button(
+            "Tải JSON",
+            data=json.dumps(json_payload, ensure_ascii=False, indent=2),
+            file_name="paddleocr_results.json",
+            mime="application/json",
+            width="stretch",
+        )
+elif not uploaded_files:
+    st.info("Tải ảnh hoặc PDF lên để bắt đầu. Hỗ trợ xử lý nhiều tài liệu trong một lần.")
