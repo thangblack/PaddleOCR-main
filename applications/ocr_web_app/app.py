@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import html
 import math
 import os
 import re
@@ -12,6 +13,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 # Set PaddleX's cache before importing Streamlit or PaddleOCR/PaddleX. Keep it
 # inside the project so the app can write model files without user-folder ACL issues.
@@ -653,6 +655,15 @@ def serper_search(api_key: str, query: str) -> list[dict[str, Any]]:
     return payload.get("organic", [])
 
 
+def build_serper_queries(query: str) -> list[tuple[str, str]]:
+    return [
+        ("Web bán sách · Shopee", f"site:shopee.vn {query}"),
+        ("Web bán sách · Fahasa", f"site:fahasa.com {query}"),
+        ("Kết quả liên quan · nội dung sách", f"{query} sách nội dung"),
+        ("Kết quả liên quan · thông tin thêm", f"{query} tác giả giới thiệu đánh giá"),
+    ]
+
+
 def configured_serper_key() -> str:
     try:
         return str(st.secrets.get("SERPER_API_KEY", os.getenv("SERPER_API_KEY", "")))
@@ -707,7 +718,7 @@ with st.sidebar:
 
             **4. Tìm kiếm trên web**
 
-            Tác giả khớp danh sách được hiển thị riêng. App chọn sẵn **3 gợi ý khác**, không gồm tên/nhãn nhà xuất bản. Cụm tìm kiếm mặc định vẫn ghép tên tác giả với các từ khóa đã chọn. Bạn có thể sửa từ khóa rồi tìm cả năm gợi ý bằng Serper.
+            Tác giả khớp danh sách được hiển thị riêng. App chọn sẵn **3 gợi ý khác**, không gồm tên/nhãn nhà xuất bản. Sau khi OCR xong, app tự gửi bốn truy vấn bằng Serper và hiện URL kết quả để bấm mở.
 
             **5. Tải kết quả hoặc xử lý lỗi**
 
@@ -717,13 +728,10 @@ with st.sidebar:
     st.markdown("## ⚙️ Cấu hình OCR")
     language = st.selectbox(
         "Ngôn ngữ nhận dạng",
-        options=["vi", "en", "ch", "japan", "korean"],
+        options=["vi", "en"],
         format_func=lambda value: {
             "vi": "Tiếng Việt (không dấu)",
             "en": "English",
-            "ch": "中文",
-            "japan": "日本語",
-            "korean": "한국어",
         }[value],
     )
     use_orientation = st.toggle("Tự xoay / phân loại hướng tài liệu", value=True)
@@ -810,16 +818,40 @@ with left:
                 suggested_keywords = suggest_keywords(new_rows, min_confidence=0.60)
                 default_keywords = suggested_keywords[:5]
                 st.session_state[picker_key] = default_keywords
-                st.session_state[query_key] = " ".join(
+                search_query = " ".join(
                     compact_keywords(recognized_authors + default_keywords)
                 )
+                st.session_state[query_key] = search_query
+
+                serper_results: dict[str, list[dict[str, Any]]] = {}
+                serper_errors: dict[str, str] = {}
+                serper_queries = build_serper_queries(search_query)
+                api_key = configured_serper_key().strip()
+                if search_query and api_key:
+                    with st.spinner("OCR xong. Đang tìm 4 gợi ý bằng Serper..."):
+                        progress = st.progress(0, text="Đang tìm trên các website...")
+                        for search_index, (label, query) in enumerate(serper_queries, start=1):
+                            try:
+                                serper_results[label] = serper_search(api_key, query)
+                            except (requests.RequestException, ValueError) as error:
+                                serper_errors[label] = str(error)
+                            progress.progress(
+                                search_index / len(serper_queries),
+                                text=f"Đã tìm {search_index}/{len(serper_queries)} gợi ý...",
+                            )
+                        progress.empty()
+                elif search_query:
+                    serper_errors["Cấu hình"] = "Chưa cấu hình Serper API key."
+                st.session_state["serper_suggestion_results"] = serper_results
+                st.session_state["serper_suggestion_errors"] = serper_errors
+                st.session_state["serper_suggestion_query"] = search_query
             except Exception as exc:
                 st.error(f"Không khởi tạo được PaddleOCR: {exc}")
 
 with right:
     st.subheader("2 · Tìm kiếm trên web")
     st.write("Tên tác giả được đưa riêng vào cụm tìm kiếm; KeyBERT đề xuất tối đa năm từ khóa khác, không tính tên/nhãn nhà xuất bản.")
-    st.markdown('<p class="hint">Bạn có thể sửa từ khóa trước khi tìm năm gợi ý bằng Serper.</p>', unsafe_allow_html=True)
+    st.markdown('<p class="hint">Sau khi OCR xong, Serper tự tìm bốn gợi ý và hiển thị URL kết quả.</p>', unsafe_allow_html=True)
 
 rows = st.session_state.get("ocr_rows", [])
 errors = st.session_state.get("ocr_errors", [])
@@ -913,60 +945,20 @@ if rows:
     with st.expander("Văn bản OCR đầy đủ"):
         st.text_area("Nội dung nhận dạng", value=all_text, height=220, label_visibility="collapsed")
 
-    serper_key = configured_serper_key()
-    run_serper_suggestions = False
-    keyword_col, button_col = st.columns([2, 1])
-    with keyword_col:
-        web_query = st.text_input(
-            "Từ khóa đề xuất",
-            key=query_key,
-            placeholder="Tác giả và các từ khóa liên quan",
-        )
-    with button_col:
-        st.write("")
-        st.write("")
-        if not serper_key.strip():
-            st.info("Chưa cấu hình Serper API key.")
-        run_serper_suggestions = st.button(
-            "Tìm 5 gợi ý bằng Serper",
-            disabled=not (web_query.strip() and serper_key.strip()),
-            width="stretch",
-        )
-
-    web_query = web_query.strip()
-    serper_queries = [
-        ("Web bán sách · Shopee", f"site:shopee.vn {web_query}"),
-        ("Web bán sách · Fahasa", f"site:fahasa.com {web_query}"),
-        ("Web bán sách · Tiki", f"site:tiki.vn {web_query}"),
-        ("Kết quả liên quan · nội dung sách", f"{web_query} sách nội dung"),
-        ("Kết quả liên quan · thông tin thêm", f"{web_query} tác giả giới thiệu đánh giá"),
-    ]
-    if st.session_state.get("serper_suggestion_query") != web_query:
-        st.session_state.pop("serper_suggestion_results", None)
-        st.session_state.pop("serper_suggestion_errors", None)
-
-    if run_serper_suggestions:
-        suggestion_results: dict[str, list[dict[str, Any]]] = {}
-        suggestion_errors: dict[str, str] = {}
-        progress = st.progress(0, text="Đang tìm 5 gợi ý bằng Serper...")
-        for index, (label, query) in enumerate(serper_queries, start=1):
-            try:
-                suggestion_results[label] = serper_search(serper_key.strip(), query)
-            except requests.RequestException as error:
-                suggestion_errors[label] = str(error)
-            progress.progress(index / len(serper_queries), text=f"Đã tìm {index}/5 gợi ý...")
-        progress.empty()
-        st.session_state["serper_suggestion_results"] = suggestion_results
-        st.session_state["serper_suggestion_errors"] = suggestion_errors
-        st.session_state["serper_suggestion_query"] = web_query
-
+    search_query = st.session_state.get("serper_suggestion_query", "")
+    st.text_input(
+        "Từ khóa đã gửi Serper",
+        value=search_query,
+        disabled=True,
+        placeholder="Sẽ tự tìm sau khi OCR hoàn tất",
+    )
     suggestion_results = st.session_state.get("serper_suggestion_results", {})
     suggestion_errors = st.session_state.get("serper_suggestion_errors", {})
-    if st.session_state.get("serper_suggestion_query") == web_query and (
-        suggestion_results or suggestion_errors
-    ):
+    if suggestion_results or suggestion_errors:
         st.markdown("#### Kết quả tìm kiếm bằng Serper")
-        for index, (label, _query) in enumerate(serper_queries, start=1):
+        if "Cấu hình" in suggestion_errors:
+            st.warning(suggestion_errors["Cấu hình"])
+        for index, (label, _query) in enumerate(build_serper_queries(search_query), start=1):
             st.markdown(f"**{index}. {label}**")
             if label in suggestion_errors:
                 st.error(f"Không tìm được: {suggestion_errors[label]}")
@@ -978,8 +970,14 @@ if rows:
                 title = result.get("title") or result.get("link") or "Kết quả"
                 link = result.get("link", "")
                 if link:
-                    safe_title = re.sub(r"([\\`*_{}\[\]()#+\-.!|>])", r"\\\1", title)
-                    st.markdown(f"- [{safe_title}](<{link}>)")
+                    if urlsplit(link).scheme in {"http", "https"}:
+                        st.markdown(
+                            f'<a href="{html.escape(link, quote=True)}" '
+                            'target="_self" rel="noopener noreferrer" '
+                            f'referrerpolicy="no-referrer">{html.escape(link)}</a>',
+                            unsafe_allow_html=True,
+                        )
+                        st.caption(title)
                 if result.get("snippet"):
                     st.caption(result["snippet"])
 

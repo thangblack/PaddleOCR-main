@@ -4,10 +4,10 @@
 
 ## Tính năng
 
-- Tìm năm gợi ý bằng Serper API: truy vấn riêng cho Shopee, Fahasa, Tiki và hai truy vấn liên quan; hiển thị tiêu đề, mô tả và link kết quả cụ thể. Cấu hình key trong `.streamlit/secrets.toml` hoặc biến môi trường `SERPER_API_KEY`; app không hiển thị key trên giao diện.
+- Sau khi OCR, tự tìm bốn gợi ý bằng Serper API: truy vấn riêng cho Shopee, Fahasa và hai chủ đề liên quan; hiển thị URL kết quả để bấm mở. Cấu hình key trong `.streamlit/secrets.toml` hoặc biến môi trường `SERPER_API_KEY`; app không hiển thị key trên giao diện.
 
 - Nhận tối đa 3 ảnh trong một lần: PNG, JPG/JPEG, WEBP, BMP, TIFF.
-- Chọn ngôn ngữ OCR: Tiếng Việt (kết quả tự bỏ dấu các ký tự Latin), English, 中文, 日本語, 한국어. Chuẩn hóa dấu diễn ra sau nhận dạng, không làm tăng độ chính xác của mô hình OCR.
+- Chọn ngôn ngữ OCR: Tiếng Việt (kết quả tự bỏ dấu các ký tự Latin) hoặc English. Chuẩn hóa dấu tiếng Việt diễn ra sau nhận dạng, không làm tăng độ chính xác của mô hình OCR.
 - Tự động phân loại hướng tài liệu và nhận diện hướng dòng chữ (có thể tắt trong cấu hình); không bật hiệu chỉnh cong/méo.
 - Hiển thị văn bản theo tệp/trang cùng độ tin cậy; tìm từ khóa bên trong kết quả.
 - Tác giả được nhận diện riêng bằng nhãn hoặc so khớp gần đúng tối thiểu 90% với danh sách trong `author_rules.json`. App chọn thêm ba gợi ý tìm kiếm khác, loại tác giả và tên/nhãn nhà xuất bản khỏi danh sách đó; KeyBERT xếp hạng các dòng OCR còn lại.
