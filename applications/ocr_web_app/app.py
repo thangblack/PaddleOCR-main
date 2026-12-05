@@ -701,28 +701,21 @@ with st.sidebar:
     with st.expander("❔ Hướng dẫn sử dụng", expanded=False):
         st.markdown(
             """
-            **1. Chọn ngôn ngữ và ảnh**
+            **1. Chọn ngôn ngữ**
 
-            Chọn ngôn ngữ OCR ở phần **Cấu hình OCR**, sau đó tải ảnh PNG, JPG/JPEG, WEBP, BMP hoặc TIFF lên. Mỗi lượt nhận tối đa **3 ảnh**, tổng dung lượng tối đa **30 MB** (mỗi ảnh tối đa 15 MB).
+            Chọn **Tiếng Việt** hoặc **English** trong phần cấu hình OCR. Nếu ảnh bị xoay, có thể bật các tùy chọn nhận diện hướng ảnh.
 
-            **2. Cấu hình nhận dạng**
+            **2. Tải ảnh và nhận dạng**
 
-            - **Tự xoay / phân loại hướng tài liệu**: bật để app nhận biết ảnh tài liệu bị xoay.
-            - **Nhận diện hướng dòng chữ**: bật để app nhận biết dòng chữ bị xoay.
-            - Hai tùy chọn này mặc định bật. App không dùng hiệu chỉnh cong/méo.
-            - Với Tiếng Việt, kết quả OCR được chuyển thành chữ **không dấu** sau khi nhận dạng. Lần chạy đầu có thể mất thêm thời gian để tải mô hình.
+            Tải tối đa **3 ảnh** (PNG, JPG/JPEG, WEBP, BMP hoặc TIFF), xem trước rồi bấm **Bắt đầu OCR**. Chờ app nhận dạng xong. Kết quả Tiếng Việt được hiển thị không dấu.
 
-            **3. Chạy OCR và xem kết quả**
+            **3. Xem và tìm kiếm**
 
-            Xem trước ảnh rồi nhấn **Bắt đầu OCR**. Bảng kết quả có nội dung từng dòng và độ tin cậy. Dùng **Tìm trong nội dung OCR** để lọc dòng; chỉnh **Ngưỡng tin cậy OCR** để ẩn/hiện các dòng ít chắc chắn. Mở **Văn bản OCR đầy đủ** để xem toàn bộ nội dung.
+            Xem văn bản OCR, độ tin cậy và lọc nội dung nếu cần. Sau khi nhận dạng, app tự tìm theo nội dung ảnh. Bấm vào URL trong kết quả để mở trang liên quan.
 
-            **4. Tìm kiếm trên web**
+            **4. Lưu kết quả**
 
-            Tác giả khớp danh sách được hiển thị riêng. App chọn sẵn **3 gợi ý khác**, không gồm tên/nhãn nhà xuất bản. Sau khi OCR xong, app tự gửi bốn truy vấn bằng Serper và hiện URL kết quả để bấm mở.
-
-            **5. Tải kết quả hoặc xử lý lỗi**
-
-            Dùng **Tải TXT** hoặc **Tải JSON** để lưu kết quả. Nếu OCR không chạy được ở lần đầu, chờ quá trình tải mô hình hoàn tất và thử lại; nếu vẫn lỗi, kiểm tra thông báo trên trang và kết nối Internet.
+            Bấm **Tải TXT** hoặc **Tải JSON** nếu muốn lưu văn bản OCR về máy.
             """
         )
     st.markdown("## ⚙️ Cấu hình OCR")
@@ -737,8 +730,6 @@ with st.sidebar:
     use_orientation = st.toggle("Tự xoay / phân loại hướng tài liệu", value=True)
     use_textline_orientation = st.toggle("Nhận diện hướng dòng chữ", value=True)
     st.caption("Nhận diện hướng giúp xử lý ảnh tài liệu bị xoay; các bước này có thể tăng thời gian chạy.")
-    st.markdown("---")
-    st.markdown("**Chạy cục bộ** · Tệp được xử lý trên máy này.")
 
 st.markdown(
     """
