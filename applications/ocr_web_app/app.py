@@ -2,20 +2,27 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sys
 import tempfile
+import requests
 import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus
+
+# Set PaddleX's cache before importing Streamlit or PaddleOCR/PaddleX. Keep it
+# inside the project so the app can write model files without user-folder ACL issues.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PADDLEX_CACHE_HOME = REPO_ROOT / ".paddlex_cache"
+PADDLEX_CACHE_HOME.mkdir(parents=True, exist_ok=True)
+os.environ["PADDLE_PDX_CACHE_HOME"] = str(PADDLEX_CACHE_HOME)
 
 import streamlit as st
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -180,6 +187,19 @@ AUTHOR_LABEL_PATTERN = re.compile(
     r"(?:tác\s+giả|tac\s+gia|author|written\s+by|by)\s*[:：\-–]?\s*(.*)$",
     flags=re.IGNORECASE,
 )
+AUTHOR_RULES_PATH = Path(__file__).with_name("author_rules.json")
+
+
+def load_author_rules() -> dict[str, Any]:
+    try:
+        with AUTHOR_RULES_PATH.open("r", encoding="utf-8") as rules_file:
+            data = json.load(rules_file)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+AUTHOR_RULES = load_author_rules()
 SUPPORTED_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"]
 MAX_BATCH_FILES = 3
 MAX_TOTAL_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -192,7 +212,6 @@ MAX_TOTAL_UPLOAD_BYTES = 30 * 1024 * 1024
 def get_ocr_engine(
     language: str,
     use_orientation: bool,
-    use_unwarping: bool,
     use_textline_orientation: bool,
 ) -> Any:
     # Import the heavy OCR stack only when someone actually starts an OCR job.
@@ -203,6 +222,10 @@ def get_ocr_engine(
     if language == "korean":
         detection_model = "PP-OCRv5_mobile_det"
         recognition_model = "korean_PP-OCRv5_mobile_rec"
+    elif language == "vi":
+        # Vietnamese book covers benefit from the higher-accuracy PP-OCRv6 tier.
+        detection_model = "PP-OCRv6_medium_det"
+        recognition_model = "PP-OCRv6_medium_rec"
     else:
         detection_model = "PP-OCRv6_small_det"
         recognition_model = "PP-OCRv6_small_rec"
@@ -211,10 +234,32 @@ def get_ocr_engine(
         text_detection_model_name=detection_model,
         text_recognition_model_name=recognition_model,
         use_doc_orientation_classify=use_orientation,
-        use_doc_unwarping=use_unwarping,
+        use_doc_unwarping=False,
         use_textline_orientation=use_textline_orientation,
         enable_mkldnn=False,
         cpu_threads=1,
+    )
+
+
+@st.cache_resource(
+    show_spinner="Đang tải mô hình KeyBERT lần đầu...",
+    max_entries=1,
+)
+def get_keyword_model() -> Any:
+    from keybert import KeyBERT
+
+    # Use a multilingual model because OCR text may be Vietnamese or another
+    # language. The model is cached for the lifetime of the Streamlit process.
+    return KeyBERT(model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def extract_keybert_phrases(document: str) -> list[tuple[str, float]]:
+    return get_keyword_model().extract_keywords(
+        document,
+        keyphrase_ngram_range=(1, 3),
+        stop_words=None,
+        top_n=20,
     )
 
 
@@ -225,7 +270,27 @@ def result_value(result: Any, key: str, default: Any = None) -> Any:
         return default
 
 
-def collect_result_rows(filename: str, results: Any) -> list[dict[str, Any]]:
+_SPECIAL_LATIN_TRANSLATION = str.maketrans({
+    "đ": "d", "Đ": "D", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L",
+    "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ß": "ss", "ẞ": "SS",
+    "ð": "d", "Ð": "D", "þ": "th", "Þ": "TH", "ı": "i",
+    "ħ": "h", "Ħ": "H", "ŋ": "n", "Ŋ": "N",
+})
+
+
+def normalize_latin_diacritics(text: str) -> str:
+    """Remove diacritics from Latin letters while preserving other characters."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    without_marks = "".join(
+        character for character in decomposed
+        if not unicodedata.combining(character)
+    )
+    return without_marks.translate(_SPECIAL_LATIN_TRANSLATION)
+
+
+def collect_result_rows(
+    filename: str, results: Any, normalize_latin: bool = False
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for result in results:
         texts = result_value(result, "rec_texts", []) or []
@@ -235,6 +300,8 @@ def collect_result_rows(filename: str, results: Any) -> list[dict[str, Any]]:
 
         for index, text in enumerate(texts):
             text = str(text).strip()
+            if normalize_latin:
+                text = normalize_latin_diacritics(text)
             if not text:
                 continue
             score: float | None = None
@@ -261,37 +328,169 @@ def normalize_search_text(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", without_marks))
 
 
+def known_author_names() -> list[str]:
+    configured = AUTHOR_RULES.get("known_names", {})
+    if not isinstance(configured, dict):
+        return []
+    return [
+        name
+        for names in configured.values()
+        if isinstance(names, list)
+        for name in names
+        if isinstance(name, str)
+    ]
+
+
+def is_publisher_text(normalized_text: str) -> bool:
+    labels = [
+        normalize_search_text(label)
+        for label in AUTHOR_RULES.get("publisher_labels", [])
+        if isinstance(label, str)
+    ]
+    publishers = AUTHOR_RULES.get("known_publishers", {})
+    names = {
+        normalize_search_text(name)
+        for values in publishers.values()
+        if isinstance(values, list)
+        for name in values
+        if isinstance(name, str)
+    } if isinstance(publishers, dict) else set()
+    return any(label and label in normalized_text for label in labels) or any(
+        name and name in normalized_text for name in names
+    )
+
+
+def is_promotional_text(normalized_text: str) -> bool:
+    labels = [
+        normalize_search_text(label)
+        for label in AUTHOR_RULES.get("promotional_labels", [])
+        if isinstance(label, str)
+    ]
+    return any(label and label in normalized_text for label in labels)
+
+
+def match_known_authors(text: str) -> list[tuple[str, float]]:
+    """Return configured author names matching OCR text at the JSON threshold."""
+    normalized_text = normalize_search_text(text)
+    if (
+        not normalized_text
+        or is_publisher_text(normalized_text)
+        or is_promotional_text(normalized_text)
+    ):
+        return []
+
+    rules = AUTHOR_RULES.get("recognition_rules", {})
+    threshold = (
+        float(rules.get("fuzzy_author_match_threshold", 0.90))
+        if isinstance(rules, dict)
+        else 0.90
+    )
+    names = known_author_names()
+    words = normalized_text.split()
+    matches: dict[str, float] = {}
+
+    for start in range(len(words)):
+        for size in range(2, min(5, len(words) - start) + 1):
+            phrase = " ".join(words[start : start + size])
+            best_name = ""
+            best_ratio = 0.0
+            for name in names:
+                normalized_name = normalize_search_text(name)
+                if abs(len(normalized_name.split()) - size) > 1:
+                    continue
+                ratio = SequenceMatcher(None, phrase, normalized_name).ratio()
+                if ratio > best_ratio:
+                    best_name, best_ratio = name, ratio
+            if best_name and best_ratio >= threshold:
+                matches[best_name] = max(matches.get(best_name, 0.0), best_ratio)
+
+    # Keep exact matching for one-word entries in the configured author list.
+    for name in names:
+        normalized_name = normalize_search_text(name)
+        if normalized_name and re.search(
+            rf"(?<![a-z0-9]){re.escape(normalized_name)}(?![a-z0-9])",
+            normalized_text,
+        ):
+            matches[name] = 1.0
+
+    return sorted(matches.items(), key=lambda item: -item[1])
+
+
 def extract_author_names(
     rows: list[dict[str, Any]], min_confidence: float = 0.60
 ) -> list[str]:
-    """Extract author names only when OCR contains an explicit author label."""
+    """Extract labeled names and known names configured in author_rules.json."""
     found: dict[str, tuple[str, float]] = {}
+    labels = AUTHOR_RULES.get("author_labels", [])
+    ignored = AUTHOR_RULES.get("ignore_labels", [])
+    settings = AUTHOR_RULES.get("ocr_settings", {})
+    # Match names only within a single sufficiently reliable OCR line. Joining
+    # lines can create a name that never appeared in the recognized text.
+    for row in rows:
+        confidence = row.get("confidence")
+        if confidence is not None and confidence < min_confidence:
+            continue
+        raw_text = str(row.get("text", "")).strip()
+        for name, _ in match_known_authors(raw_text):
+            found.setdefault(
+                normalize_search_text(name), (name, confidence or 0.75)
+            )
 
     for index, row in enumerate(rows):
         confidence = row.get("confidence")
         if confidence is not None and confidence < min_confidence:
             continue
-        match = AUTHOR_LABEL_PATTERN.search(str(row["text"]))
-        if not match:
+        raw_text = str(row["text"])
+        normalized_text = normalize_search_text(raw_text)
+        # Config labels are accentless by design; match them against a
+        # normalized OCR line and use the built-in pattern for same-line names.
+        has_configured_label = any(
+            normalized_text.startswith(normalize_search_text(str(label)))
+            for label in labels if isinstance(label, str)
+        )
+        if is_promotional_text(normalized_text) or any(
+            normalized_text.startswith(normalize_search_text(str(label)))
+            for label in ignored
+            if isinstance(label, str)
+        ):
+            continue
+        match = AUTHOR_LABEL_PATTERN.search(raw_text)
+        if not match and not has_configured_label:
             continue
 
-        name = match.group(1).strip(" \t:：-–—|.,;()[]{}")
-        if not name and index + 1 < len(rows):
-            next_row = rows[index + 1]
-            same_page = (
-                next_row.get("file") == row.get("file")
-                and next_row.get("page") == row.get("page")
-            )
-            next_confidence = next_row.get("confidence")
-            if same_page and (next_confidence is None or next_confidence >= min_confidence):
-                name = str(next_row["text"]).strip(" \t:：-–—|.,;()[]{}")
+        name = (match.group(1) if match else "").strip(" \t:：-–—|.,;()[]{}")
+        if not name:
+            max_after = int(settings.get("max_lines_after_label", 1)) if isinstance(settings, dict) else 1
+            for offset in range(1, max_after + 1):
+                if index + offset >= len(rows):
+                    break
+                next_row = rows[index + offset]
+                same_page = (
+                    next_row.get("file") == row.get("file")
+                    and next_row.get("page") == row.get("page")
+                )
+                next_confidence = next_row.get("confidence")
+                if not same_page:
+                    break
+                if next_confidence is not None and next_confidence < min_confidence:
+                    continue
+                candidate = str(next_row["text"]).strip(" \t:：-–—|.,;()[]{}")
+                if candidate and not any(
+                    normalize_search_text(candidate).startswith(normalize_search_text(str(label)))
+                    for label in ignored if isinstance(label, str)
+                ):
+                    name = candidate
+                    break
 
         name_tokens = re.findall(r"[\wÀ-ỹ]+", name, flags=re.UNICODE)
-        if not 2 <= len(name_tokens) <= 5:
+        if not 1 <= len(name_tokens) <= 5:
             continue
         if any(token.casefold() in {"nhà", "xuất", "bản", "dịch", "publisher"} for token in name_tokens):
             continue
 
+        known_matches = match_known_authors(name)
+        if known_matches:
+            name = known_matches[0][0]
         normalized = normalize_search_text(name)
         if normalized:
             old_name, old_score = found.get(normalized, (name, 0.0))
@@ -303,126 +502,169 @@ def extract_author_names(
 def suggest_keywords(
     rows: list[dict[str, Any]], limit: int = 20, min_confidence: float = 0.60
 ) -> list[str]:
-    weighted_frequency: Counter[str] = Counter()
-    document_frequency: Counter[str] = Counter()
-    phrase_lengths: dict[str, int] = {}
-    document_candidates: dict[str, set[str]] = {}
+    author_names = extract_author_names(rows, min_confidence)
+    normalized_author_names = {normalize_search_text(name) for name in author_names}
+    publisher_labels = [
+        normalize_search_text(label)
+        for label in AUTHOR_RULES.get("publisher_labels", [])
+        if isinstance(label, str)
+    ]
+    known_publishers = AUTHOR_RULES.get("known_publishers", {})
+    publisher_names = {
+        normalize_search_text(name)
+        for names in known_publishers.values()
+        if isinstance(names, list)
+        for name in names
+        if isinstance(name, str)
+    } if isinstance(known_publishers, dict) else set()
+    ranked_candidates: list[tuple[int, float, str, str]] = []
 
-    for row in rows:
+    for row_index, row in enumerate(rows):
         confidence = row.get("confidence")
         if confidence is not None and confidence < min_confidence:
             continue
         weight = confidence if confidence is not None else 0.75
-        document_id = f"{row.get('file', '')}:{row.get('page', '')}"
-        candidates = document_candidates.setdefault(document_id, set())
-        if AUTHOR_LABEL_PATTERN.search(str(row["text"])):
+        # Suggestions are complete OCR lines, preserving their original text.
+        # Never build a phrase across lines or normalize away OCR characters.
+        line = str(row.get("text", "")).strip()
+        normalized = normalize_search_text(line)
+        if not line or not normalized or len(normalized.split()) > 14:
             continue
-        tokens = [
-            token.casefold()
-            for token in re.findall(r"[\wÀ-ỹ]+", row["text"], flags=re.UNICODE)
-        ]
+        if normalized in GENERIC_BOOK_PHRASES:
+            continue
+        if is_promotional_text(normalized):
+            continue
+        if any(normalized.startswith(normalize_search_text(str(label))) for label in AUTHOR_RULES.get("ignore_labels", []) if isinstance(label, str)):
+            continue
+        if any(label and label in normalized for label in publisher_labels) or any(
+            name and name in normalized for name in publisher_names
+        ):
+            continue
+        if match_known_authors(line) or any(
+            name and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", normalized)
+            for name in normalized_author_names
+        ):
+            continue
+        tokens = normalized.split()
+        is_label = any(
+            normalized == normalize_search_text(str(label))
+            for label in AUTHOR_RULES.get("author_labels", [])
+            if isinstance(label, str)
+        )
+        if is_label:
+            continue
+        is_title = (
+            2 <= len(tokens) <= 8
+            and len(normalized) <= 80
+            and row_index < max(1, len(rows) // 2 + 1)
+        )
+        role = 1 if is_title else 2
+        uppercase_ratio = sum(char.isupper() for char in line if char.isalpha()) / max(
+            1, sum(char.isalpha() for char in line)
+        )
+        title_bonus = uppercase_ratio * 0.2 if is_title else 0.0
+        ranked_candidates.append((role, -(weight + title_bonus), normalized, line))
 
-        # Form short key phrases only within each OCR line; never join the end
-        # of one line to the beginning of another.
-        for size in (1, 2, 3, 4):
-            for start in range(max(0, len(tokens) - size + 1)):
-                phrase_tokens = tokens[start : start + size]
-                if any(
-                    token in STOPWORDS or token.isdigit() or len(token) < 2
-                    for token in phrase_tokens
-                ):
+    # KeyBERT ranks complete OCR lines against the combined cover text. This
+    # keeps suggestions easy to verify against OCR while improving relevance.
+    # If model loading fails (for example, no Internet on first use), retain
+    # the existing confidence and layout based ranking.
+    keybert_scores: dict[str, float] = {}
+    unique_lines = {item[2]: item[3] for item in ranked_candidates}
+    if len(unique_lines) >= 2:
+        try:
+            line_candidates = list(unique_lines.values())
+            document = "\n".join(line_candidates)
+            extracted = extract_keybert_phrases(document)
+            for phrase, score in extracted:
+                normalized_phrase = normalize_search_text(str(phrase))
+                if not normalized_phrase:
                     continue
-                phrase = " ".join(phrase_tokens)
-                if normalize_search_text(phrase) in GENERIC_BOOK_PHRASES:
-                    continue
-                candidates.add(phrase)
-                phrase_lengths[phrase] = size
-                weighted_frequency[phrase] += weight * (1 + 0.25 * (size - 1))
+                for normalized_line in unique_lines:
+                    if re.search(
+                        rf"(?<![a-z0-9]){re.escape(normalized_phrase)}(?![a-z0-9])",
+                        normalized_line,
+                    ):
+                        keybert_scores[normalized_line] = max(
+                            keybert_scores.get(normalized_line, 0.0), float(score)
+                        )
+        except Exception as exc:
+            st.session_state["keybert_error"] = str(exc)
+        else:
+            st.session_state.pop("keybert_error", None)
 
-    for candidates in document_candidates.values():
-        document_frequency.update(candidates)
-
-    document_count = max(1, len(document_candidates))
-    ranked: list[tuple[str, float]] = []
-    for phrase, frequency in weighted_frequency.items():
-        page_count = document_frequency[phrase]
-        idf = math.log1p(document_count / page_count)
-        repeat_boost = 1 + math.log1p(page_count) * 0.35
-        phrase_boost = 1 + 0.20 * (phrase_lengths[phrase] - 1)
-        ranked.append((phrase, frequency * idf * repeat_boost * phrase_boost))
-
-    ranked.sort(key=lambda item: (-item[1], item[0]))
-    author_names = extract_author_names(rows, min_confidence=min_confidence)
-    author_tokens = {
-        token
-        for author in author_names
-        for token in normalize_search_text(author).split()
-    }
-    book_phrases = [
-        term
-        for term, _ in ranked
-        if not set(normalize_search_text(term).split()).intersection(author_tokens)
-    ]
-    return compact_keywords(author_names + book_phrases)[:limit]
+    # Authors are displayed separately; KeyBERT ranks only the other OCR lines.
+    ranked_candidates.sort(
+        key=lambda item: (
+            item[0],
+            -(max(0.0, -item[1]) * 0.35 + keybert_scores.get(item[2], 0.0)),
+            item[2],
+        )
+    )
+    result: list[str] = []
+    seen: set[str] = set()
+    for _, _, normalized, line in ranked_candidates:
+        if normalized not in seen:
+            result.append(line)
+            seen.add(normalized)
+        if len(result) >= limit:
+            break
+    return result
 
 
-def row_matches_query(text: str, query: str, allow_fuzzy: bool = False) -> bool:
+def row_matches_query(text: str, query: str) -> bool:
     normalized_text = normalize_search_text(text)
     normalized_query = normalize_search_text(query)
     if not normalized_query:
         return True
-    if normalized_query in normalized_text:
-        return True
-    if not allow_fuzzy:
-        return False
-
-    text_tokens = normalized_text.split()
-    query_tokens = normalized_query.split()
-    if len(query_tokens) == 1:
-        candidates = text_tokens
-    else:
-        candidates = [
-            " ".join(text_tokens[start : start + size])
-            for size in {max(1, len(query_tokens) - 1), len(query_tokens), len(query_tokens) + 1}
-            for start in range(max(0, len(text_tokens) - size + 1))
-        ]
-    return any(
-        SequenceMatcher(None, normalized_query, candidate).ratio() >= 0.82
-        for candidate in candidates
-    )
+    return normalized_query in normalized_text
 
 
 def update_web_query() -> None:
     picker_key = st.session_state.get("active_keyword_picker_key", "keyword_picker_0")
     query_key = st.session_state.get("active_web_query_key", "web_search_query_0")
+    authors = st.session_state.get("ocr_authors", [])
     st.session_state["web_search_query"] = " ".join(
-        compact_keywords(st.session_state.get(picker_key, []))
+        compact_keywords(authors + st.session_state.get(picker_key, []))
     )
     st.session_state[query_key] = st.session_state["web_search_query"]
 
 
 def compact_keywords(keywords: list[str]) -> list[str]:
     compacted: list[str] = []
-    used_tokens: set[str] = set()
+    used_phrases: set[str] = set()
     for keyword in keywords:
-        tokens = set(normalize_search_text(keyword).split())
-        if tokens and not tokens.intersection(used_tokens):
+        normalized = normalize_search_text(keyword)
+        if normalized and normalized not in used_phrases:
             compacted.append(keyword)
-            used_tokens.update(tokens)
+            used_phrases.add(normalized)
     return compacted
 
 
-def search_url(engine: str, query: str) -> str:
-    encoded = quote_plus(query)
-    bases = {
-        "Google": f"https://www.google.com/search?q={encoded}",
-        "Bing": f"https://www.bing.com/search?q={encoded}",
-        "DuckDuckGo": f"https://duckduckgo.com/?q={encoded}",
-    }
-    return bases[engine]
+def serper_search(api_key: str, query: str) -> list[dict[str, Any]]:
+    response = requests.post(
+        "https://google.serper.dev/search",
+        headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+        json={"q": query, "gl": "vn", "hl": "vi", "num": 5},
+        timeout=20,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    return payload.get("organic", [])
 
 
-def run_uploaded_files(files: list[Any], engine: PaddleOCR) -> tuple[list[dict[str, Any]], list[str]]:
+def configured_serper_key() -> str:
+    try:
+        return str(st.secrets.get("SERPER_API_KEY", os.getenv("SERPER_API_KEY", "")))
+    except Exception:
+        return os.getenv("SERPER_API_KEY", "")
+
+
+
+
+def run_uploaded_files(
+    files: list[Any], engine: PaddleOCR, language: str
+) -> tuple[list[dict[str, Any]], list[str]]:
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
     with tempfile.TemporaryDirectory(prefix="paddleocr_app_") as temp_dir:
@@ -432,29 +674,61 @@ def run_uploaded_files(files: list[Any], engine: PaddleOCR) -> tuple[list[dict[s
             input_path.write_bytes(uploaded.getvalue())
             try:
                 results = engine.predict(str(input_path))
-                rows.extend(collect_result_rows(uploaded.name, results))
+                rows.extend(
+                    collect_result_rows(
+                        uploaded.name,
+                        results,
+                        normalize_latin=language == "vi",
+                    )
+                )
             except Exception as exc:  # Keep a bad file from blocking the rest of the batch.
                 errors.append(f"{uploaded.name}: {exc}")
     return rows, errors
 
 
 with st.sidebar:
+    with st.expander("❔ Hướng dẫn sử dụng", expanded=False):
+        st.markdown(
+            """
+            **1. Chọn ngôn ngữ và ảnh**
+
+            Chọn ngôn ngữ OCR ở phần **Cấu hình OCR**, sau đó tải ảnh PNG, JPG/JPEG, WEBP, BMP hoặc TIFF lên. Mỗi lượt nhận tối đa **3 ảnh**, tổng dung lượng tối đa **30 MB** (mỗi ảnh tối đa 15 MB).
+
+            **2. Cấu hình nhận dạng**
+
+            - **Tự xoay / phân loại hướng tài liệu**: bật để app nhận biết ảnh tài liệu bị xoay.
+            - **Nhận diện hướng dòng chữ**: bật để app nhận biết dòng chữ bị xoay.
+            - Hai tùy chọn này mặc định bật. App không dùng hiệu chỉnh cong/méo.
+            - Với Tiếng Việt, kết quả OCR được chuyển thành chữ **không dấu** sau khi nhận dạng. Lần chạy đầu có thể mất thêm thời gian để tải mô hình.
+
+            **3. Chạy OCR và xem kết quả**
+
+            Xem trước ảnh rồi nhấn **Bắt đầu OCR**. Bảng kết quả có nội dung từng dòng và độ tin cậy. Dùng **Tìm trong nội dung OCR** để lọc dòng; chỉnh **Ngưỡng tin cậy OCR** để ẩn/hiện các dòng ít chắc chắn. Mở **Văn bản OCR đầy đủ** để xem toàn bộ nội dung.
+
+            **4. Tìm kiếm trên web**
+
+            Tác giả khớp danh sách được hiển thị riêng. App chọn sẵn **3 gợi ý khác**, không gồm tên/nhãn nhà xuất bản. Cụm tìm kiếm mặc định vẫn ghép tên tác giả với các từ khóa đã chọn. Bạn có thể sửa từ khóa rồi tìm cả năm gợi ý bằng Serper.
+
+            **5. Tải kết quả hoặc xử lý lỗi**
+
+            Dùng **Tải TXT** hoặc **Tải JSON** để lưu kết quả. Nếu OCR không chạy được ở lần đầu, chờ quá trình tải mô hình hoàn tất và thử lại; nếu vẫn lỗi, kiểm tra thông báo trên trang và kết nối Internet.
+            """
+        )
     st.markdown("## ⚙️ Cấu hình OCR")
     language = st.selectbox(
         "Ngôn ngữ nhận dạng",
         options=["vi", "en", "ch", "japan", "korean"],
         format_func=lambda value: {
-            "vi": "Tiếng Việt",
+            "vi": "Tiếng Việt (không dấu)",
             "en": "English",
             "ch": "中文",
             "japan": "日本語",
             "korean": "한국어",
         }[value],
     )
-    use_orientation = st.toggle("Tự xoay / phân loại hướng tài liệu", value=False)
-    use_unwarping = st.toggle("Hiệu chỉnh cong / méo tài liệu", value=False)
-    use_textline_orientation = st.toggle("Nhận diện hướng dòng chữ", value=False)
-    st.caption("Các bước tiền xử lý có thể tăng thời gian chạy và tải mô hình bổ sung.")
+    use_orientation = st.toggle("Tự xoay / phân loại hướng tài liệu", value=True)
+    use_textline_orientation = st.toggle("Nhận diện hướng dòng chữ", value=True)
+    st.caption("Nhận diện hướng giúp xử lý ảnh tài liệu bị xoay; các bước này có thể tăng thời gian chạy.")
     st.markdown("---")
     st.markdown("**Chạy cục bộ** · Tệp được xử lý trên máy này.")
 
@@ -467,6 +741,12 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+if language == "vi":
+    st.info(
+        "Tiếng Việt dùng model PP-OCRv6 medium để ưu tiên độ chính xác; "
+        "kết quả sẽ được chuyển sang không dấu sau khi nhận dạng. Lần đầu có thể tải model."
+    )
 
 left, right = st.columns([1.25, 1], gap="large")
 with left:
@@ -509,15 +789,18 @@ with left:
                 ocr_engine = get_ocr_engine(
                     language,
                     use_orientation,
-                    use_unwarping,
                     use_textline_orientation,
                 )
                 with st.spinner("Đang nhận dạng tài liệu... lần chạy đầu có thể cần tải mô hình."):
-                    new_rows, new_errors = run_uploaded_files(uploaded_files, ocr_engine)
+                    new_rows, new_errors = run_uploaded_files(
+                        uploaded_files, ocr_engine, language
+                    )
                 st.session_state["ocr_rows"] = new_rows
                 st.session_state["ocr_errors"] = new_errors
                 st.session_state["ocr_files"] = [file.name for file in uploaded_files]
                 st.session_state["ocr_language"] = language
+                recognized_authors = extract_author_names(new_rows, min_confidence=0.60)
+                st.session_state["ocr_authors"] = recognized_authors
                 revision = int(st.session_state.get("ocr_revision", 0)) + 1
                 st.session_state["ocr_revision"] = revision
                 picker_key = f"keyword_picker_{revision}"
@@ -525,20 +808,26 @@ with left:
                 st.session_state["active_keyword_picker_key"] = picker_key
                 st.session_state["active_web_query_key"] = query_key
                 suggested_keywords = suggest_keywords(new_rows, min_confidence=0.60)
-                st.session_state[picker_key] = suggested_keywords[:3]
+                default_keywords = suggested_keywords[:5]
+                st.session_state[picker_key] = default_keywords
                 st.session_state[query_key] = " ".join(
-                    compact_keywords(suggested_keywords[:3])
+                    compact_keywords(recognized_authors + default_keywords)
                 )
             except Exception as exc:
                 st.error(f"Không khởi tạo được PaddleOCR: {exc}")
 
 with right:
     st.subheader("2 · Tìm kiếm trên web")
-    st.write("Sau khi OCR, ứng dụng ưu tiên tên tác giả có nhãn rõ ràng rồi xếp hạng cụm từ theo độ tin cậy và mức lặp lại giữa các ảnh.")
-    st.markdown('<p class="hint">Ba gợi ý đầu được tự chọn; bạn có thể thêm hoặc bỏ từ khóa trước khi mở Google, Bing hoặc DuckDuckGo.</p>', unsafe_allow_html=True)
+    st.write("Tên tác giả được đưa riêng vào cụm tìm kiếm; KeyBERT đề xuất tối đa năm từ khóa khác, không tính tên/nhãn nhà xuất bản.")
+    st.markdown('<p class="hint">Bạn có thể sửa từ khóa trước khi tìm năm gợi ý bằng Serper.</p>', unsafe_allow_html=True)
 
 rows = st.session_state.get("ocr_rows", [])
 errors = st.session_state.get("ocr_errors", [])
+if st.session_state.get("keybert_error"):
+    st.warning(
+        "KeyBERT chưa tải được mô hình; app đang dùng cách xếp hạng dự phòng. "
+        "Kiểm tra kết nối Internet rồi thử lại."
+    )
 if errors:
     for error in errors:
         st.warning(f"Không xử lý được {error}")
@@ -553,34 +842,25 @@ if rows:
     scored = [row["confidence"] for row in rows if row["confidence"] is not None]
     metric_cols[2].metric("Độ tin cậy trung bình", f"{sum(scored) / len(scored):.1%}" if scored else "—")
 
-    search_col, engine_col = st.columns([2, 1])
-    with search_col:
-        within_query = st.text_input("Tìm trong nội dung OCR", placeholder="Nhập từ hoặc cụm từ...")
-    with engine_col:
-        search_engine = st.selectbox("Công cụ tìm web", ["Google", "Bing", "DuckDuckGo"])
+    within_query = st.text_input("Tìm trong nội dung OCR", placeholder="Nhập từ hoặc cụm từ...")
 
-    accuracy_col, fuzzy_col = st.columns([1, 1])
-    with accuracy_col:
-        min_confidence = st.slider(
-            "Ngưỡng tin cậy OCR",
-            min_value=0.0,
-            max_value=1.0,
-            value=0.60,
-            step=0.05,
-            help="Loại dòng nhận dạng thiếu chắc chắn khỏi kết quả và gợi ý từ khóa.",
-        )
-    with fuzzy_col:
-        allow_fuzzy = st.checkbox(
-            "Cho phép sai khác nhỏ do OCR",
-            value=False,
-            help="Bật để tìm cả trường hợp OCR nhầm một vài ký tự. Có thể làm xuất hiện thêm kết quả gần đúng.",
-        )
-
+    min_confidence = st.slider(
+        "Ngưỡng tin cậy OCR",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.60,
+        step=0.05,
+        help="Loại dòng nhận dạng thiếu chắc chắn khỏi kết quả và gợi ý từ khóa.",
+    )
     reliable_rows = [
         row
         for row in rows
         if row["confidence"] is None or row["confidence"] >= min_confidence
     ]
+    recognized_authors = extract_author_names(
+        reliable_rows, min_confidence=min_confidence
+    )
+    st.session_state["ocr_authors"] = recognized_authors
     keywords = suggest_keywords(reliable_rows, min_confidence=min_confidence)
     if "active_keyword_picker_key" not in st.session_state:
         st.session_state["active_keyword_picker_key"] = "keyword_picker_0"
@@ -589,16 +869,22 @@ if rows:
     picker_key = st.session_state["active_keyword_picker_key"]
     query_key = st.session_state["active_web_query_key"]
     if picker_key not in st.session_state:
-        st.session_state[picker_key] = keywords[:3]
+        st.session_state[picker_key] = keywords[:5]
+    else:
+        # Remove selections left over from an earlier OCR result or confidence
+        # threshold; they are no longer supported by the visible OCR rows.
+        st.session_state[picker_key] = [
+            item for item in st.session_state[picker_key] if item in keywords
+        ]
     if query_key not in st.session_state:
         st.session_state[query_key] = " ".join(
-            compact_keywords(keywords[:3])
+            compact_keywords(recognized_authors + st.session_state[picker_key])
         )
     if within_query.strip():
         visible_rows = [
             row
             for row in reliable_rows
-            if row_matches_query(row["text"], within_query, allow_fuzzy)
+            if row_matches_query(row["text"], within_query)
         ]
         st.caption(
             f"Tìm thấy {len(visible_rows)} dòng khớp trong {len(reliable_rows)} dòng đủ tin cậy."
@@ -627,39 +913,75 @@ if rows:
     with st.expander("Văn bản OCR đầy đủ"):
         st.text_area("Nội dung nhận dạng", value=all_text, height=220, label_visibility="collapsed")
 
+    serper_key = configured_serper_key()
+    run_serper_suggestions = False
     keyword_col, button_col = st.columns([2, 1])
     with keyword_col:
-        st.multiselect(
-            "Từ khóa quan trọng (tự chọn 3 gợi ý đầu, có thể sửa/chọn thêm)",
-            options=keywords,
-            accept_new_options=True,
-            key=picker_key,
-            on_change=update_web_query,
-        )
         web_query = st.text_input(
-            "Cụm từ gửi tới công cụ tìm kiếm",
+            "Từ khóa đề xuất",
             key=query_key,
-            placeholder="Ví dụ: tên sản phẩm hoặc cụm từ chính xác",
+            placeholder="Tác giả và các từ khóa liên quan",
         )
     with button_col:
         st.write("")
         st.write("")
-        exact_phrase = st.checkbox(
-            "Tìm đúng cụm từ",
-            value=False,
-            help="Thêm dấu ngoặc kép để ưu tiên kết quả chứa nguyên cụm từ này.",
+        if not serper_key.strip():
+            st.info("Chưa cấu hình Serper API key.")
+        run_serper_suggestions = st.button(
+            "Tìm 5 gợi ý bằng Serper",
+            disabled=not (web_query.strip() and serper_key.strip()),
+            width="stretch",
         )
-        if web_query.strip():
-            web_query = web_query.strip()
-            if exact_phrase:
-                web_query = f'"{web_query}"'
-            st.link_button(
-                "Tìm trên web ↗",
-                search_url(search_engine, web_query),
-                width="stretch",
-            )
-        else:
-            st.button("Tìm trên web ↗", disabled=True, width="stretch")
+
+    web_query = web_query.strip()
+    serper_queries = [
+        ("Web bán sách · Shopee", f"site:shopee.vn {web_query}"),
+        ("Web bán sách · Fahasa", f"site:fahasa.com {web_query}"),
+        ("Web bán sách · Tiki", f"site:tiki.vn {web_query}"),
+        ("Kết quả liên quan · nội dung sách", f"{web_query} sách nội dung"),
+        ("Kết quả liên quan · thông tin thêm", f"{web_query} tác giả giới thiệu đánh giá"),
+    ]
+    if st.session_state.get("serper_suggestion_query") != web_query:
+        st.session_state.pop("serper_suggestion_results", None)
+        st.session_state.pop("serper_suggestion_errors", None)
+
+    if run_serper_suggestions:
+        suggestion_results: dict[str, list[dict[str, Any]]] = {}
+        suggestion_errors: dict[str, str] = {}
+        progress = st.progress(0, text="Đang tìm 5 gợi ý bằng Serper...")
+        for index, (label, query) in enumerate(serper_queries, start=1):
+            try:
+                suggestion_results[label] = serper_search(serper_key.strip(), query)
+            except requests.RequestException as error:
+                suggestion_errors[label] = str(error)
+            progress.progress(index / len(serper_queries), text=f"Đã tìm {index}/5 gợi ý...")
+        progress.empty()
+        st.session_state["serper_suggestion_results"] = suggestion_results
+        st.session_state["serper_suggestion_errors"] = suggestion_errors
+        st.session_state["serper_suggestion_query"] = web_query
+
+    suggestion_results = st.session_state.get("serper_suggestion_results", {})
+    suggestion_errors = st.session_state.get("serper_suggestion_errors", {})
+    if st.session_state.get("serper_suggestion_query") == web_query and (
+        suggestion_results or suggestion_errors
+    ):
+        st.markdown("#### Kết quả tìm kiếm bằng Serper")
+        for index, (label, _query) in enumerate(serper_queries, start=1):
+            st.markdown(f"**{index}. {label}**")
+            if label in suggestion_errors:
+                st.error(f"Không tìm được: {suggestion_errors[label]}")
+                continue
+            results = suggestion_results.get(label, [])
+            if not results:
+                st.caption("Không có kết quả phù hợp.")
+            for result in results[:3]:
+                title = result.get("title") or result.get("link") or "Kết quả"
+                link = result.get("link", "")
+                if link:
+                    safe_title = re.sub(r"([\\`*_{}\[\]()#+\-.!|>])", r"\\\1", title)
+                    st.markdown(f"- [{safe_title}](<{link}>)")
+                if result.get("snippet"):
+                    st.caption(result["snippet"])
 
     json_payload = {
         "language": st.session_state.get("ocr_language", language),

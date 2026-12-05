@@ -1,16 +1,19 @@
 # PaddleOCR Document Search
 
-Ứng dụng web chạy cục bộ trên Windows, sử dụng PaddleOCR Python trong repository này để OCR ảnh, tìm trong văn bản và mở tìm kiếm Google, Bing hoặc DuckDuckGo bằng từ khóa.
+Ứng dụng web chạy cục bộ trên Windows, sử dụng PaddleOCR Python trong repository này để OCR ảnh, tìm trong văn bản và lấy kết quả tìm kiếm Serper.
 
 ## Tính năng
 
+- Tìm năm gợi ý bằng Serper API: truy vấn riêng cho Shopee, Fahasa, Tiki và hai truy vấn liên quan; hiển thị tiêu đề, mô tả và link kết quả cụ thể. Cấu hình key trong `.streamlit/secrets.toml` hoặc biến môi trường `SERPER_API_KEY`; app không hiển thị key trên giao diện.
+
 - Nhận tối đa 3 ảnh trong một lần: PNG, JPG/JPEG, WEBP, BMP, TIFF.
-- Chọn ngôn ngữ OCR: Tiếng Việt, English, 中文, 日本語, 한국어.
-- Tùy chọn phân loại hướng tài liệu, hiệu chỉnh méo và nhận diện hướng dòng chữ.
+- Chọn ngôn ngữ OCR: Tiếng Việt (kết quả tự bỏ dấu các ký tự Latin), English, 中文, 日本語, 한국어. Chuẩn hóa dấu diễn ra sau nhận dạng, không làm tăng độ chính xác của mô hình OCR.
+- Tự động phân loại hướng tài liệu và nhận diện hướng dòng chữ (có thể tắt trong cấu hình); không bật hiệu chỉnh cong/méo.
 - Hiển thị văn bản theo tệp/trang cùng độ tin cậy; tìm từ khóa bên trong kết quả.
-- Gợi ý từ khóa tìm sách từ các ảnh vừa OCR; nếu thấy nhãn rõ như “Tác giả”, “Author” hoặc “By”, ưu tiên tên theo sau nhãn (kể cả nhãn và tên nằm ở hai dòng liên tiếp). Các cụm khác được xếp hạng theo độ tin cậy, độ dài và mức lặp lại giữa ảnh. Tự chọn ba cụm đầu; người dùng có thể thêm/bỏ cụm trước khi tìm web.
+- Tác giả được nhận diện riêng bằng nhãn hoặc so khớp gần đúng tối thiểu 90% với danh sách trong `author_rules.json`. App chọn thêm ba gợi ý tìm kiếm khác, loại tác giả và tên/nhãn nhà xuất bản khỏi danh sách đó; KeyBERT xếp hạng các dòng OCR còn lại.
+- KeyBERT xếp hạng các dòng OCR theo mức liên quan, dùng mô hình đa ngôn ngữ được tải ở lần đầu; nếu mô hình không khả dụng, app quay lại cách xếp hạng dự phòng.
 - Tải kết quả OCR về TXT hoặc JSON.
-- Để hạn chế quá tải trên Cloud, app dùng model OCR nhỏ/mobile, một luồng CPU, tối đa 3 file mỗi lượt và tổng dung lượng tối đa 30 MB (15 MB/file).
+- Khi chọn Tiếng Việt, app dùng model PP-OCRv6 medium để ưu tiên độ chính xác, sau đó chuyển kết quả sang không dấu; lần đầu có thể tải model và tốn thêm RAM/thời gian. Các ngôn ngữ khác dùng model nhỏ/mobile để giảm tải. App giới hạn một luồng CPU, tối đa 3 file mỗi lượt và tổng dung lượng tối đa 30 MB (15 MB/file).
 - Khi chạy trên máy cá nhân, ảnh được xử lý trên máy đó. Khi triển khai lên cloud, ảnh tải lên được gửi tới máy chủ cloud để OCR. Ứng dụng không tự gửi ảnh lên công cụ tìm kiếm; chỉ truy vấn người dùng chọn được gửi khi nhấn nút tìm.
 
 ## Cài đặt và chạy
